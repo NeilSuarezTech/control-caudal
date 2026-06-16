@@ -12,6 +12,9 @@
 | [Sesión 002](#sesión-002) | Junio 2026 | Documentación de hardware, BOM, wiring |
 | [Sesión 003](#sesión-003) | Junio 2026 | Código fuente, scripts, tests, archivos raíz, GitHub, assets, manuales |
 | [Sesión 004](#sesión-004) | Junio 2026 | Nota técnica: corrección de escalado PI en prototipo real |
+| [Sesión 005](#sesión-005) | Junio 2026 | Implementación de mejoras y corrección de bugs |
+| [Sesión 006](#sesión-006) | Junio 2026 | Sistema de versiones + firmware v2.0 (zona muerta, filtro, TS=0.5) |
+| Sesión 007 *(planificada)* | Pendiente | v3.0: pulsador + 2 potenciómetros para ajuste de KP/KI en campo |
 
 ---
 
@@ -455,24 +458,136 @@ Este bug explica parcialmente la lectura PV ≈ 0.04 L/min observada en el proto
 
 ---
 
+## Sesión 006 — Sistema de versiones + firmware v2.0
+
+- **Fecha:** Junio 2026
+- **Estado:** Completada
+
+### Objetivo
+Diagnosticar las fluctuaciones bruscas observadas en la primera prueba real,
+implementar las correcciones como v2.0 y establecer un sistema de versiones
+que preserve el historial de firmware sin eliminar versiones anteriores.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Diagnóstico del problema (prototipo real)
+
+| Causa | Descripción |
+|-------|-------------|
+| Zona muerta de la bomba | El motor no responde por debajo de un umbral de PWM. El integrador acumula hasta que la bomba arranca de golpe. |
+| TS demasiado corto | Con TS=0.1 s solo se cuentan 3–10 pulsos. Un pulso de diferencia equivale a un 10–33 % de error en la lectura. |
+
+### Archivos creados
+
+#### Sistema de versiones (nuevo)
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v1.0/control-caudal.ino` | Copia congelada del firmware original |
+| `src/versions/v1.0/config.h` | Configuración original (TS=0.1, sin filtro, sin zona muerta) |
+| `src/versions/v1.0/PIController.{h,cpp}` | Controlador PI original |
+| `src/versions/v1.0/VERSION.md` | Descripción, estado y problema detectado de v1.0 |
+| `src/versions/v2.0/control-caudal.ino` | Firmware con las 3 mejoras aplicadas |
+| `src/versions/v2.0/config.h` | TS=0.5, PWM_ARRANQUE=60, ALPHA_FILTRO=0.3 |
+| `src/versions/v2.0/PIController.{h,cpp}` | Sin cambios (lógica correcta) |
+| `src/versions/v2.0/VERSION.md` | Descripción de mejoras y pendientes |
+| `ArduinoIDEcontrol-caudal/v1.0/control-caudal/*` | Copia plana v1.0 para Arduino IDE |
+| `ArduinoIDEcontrol-caudal/v2.0/control-caudal/*` | Copia plana v2.0 para Arduino IDE |
+
+#### Documentación
+
+| Archivo | Descripción |
+|---------|-------------|
+| `sesiones/plan-mejoras-v2.md` | Diagnóstico, soluciones, sistema de versiones y orden de implementación |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | Actualizado a v2.0 (TS, PWM_ARRANQUE, ALPHA_FILTRO) |
+| `src/firmware/control-caudal.ino` | Actualizado a v2.0 (filtro, zona muerta, serial con PVR) |
+| `test/unit/test_pi_controller.cpp` | TS actualizado de 0.1 a 0.5; agregado Test 9 de acumulación integral |
+
+### Mejoras implementadas en v2.0
+
+#### 1. TS: 0.1 s → 0.5 s
+```cpp
+#define TS  0.5
+```
+La dinámica del sistema (τ ≈ 2–5 s) tolera TS = 0.5 s.
+A 1 L/min: 10 pulsos (v1.0) → 49 pulsos (v2.0).
+
+#### 2. Compensación de zona muerta
+```cpp
+#define PWM_ARRANQUE  60  // ajustar empíricamente
+
+if (pi_out <= 0.0) { pwm_out = 0; }
+else { pwm_out = PWM_ARRANQUE + (int)((pi_out / SP_MAX) * (PWM_MAX - PWM_ARRANQUE)); }
+```
+
+#### 3. Filtro paso bajo exponencial
+```cpp
+#define ALPHA_FILTRO  0.3
+
+caudal_raw = calcular_caudal();
+caudal = ALPHA_FILTRO * caudal_raw + (1.0 - ALPHA_FILTRO) * caudal;
+```
+
+### Sistema de versiones adoptado
+
+| Regla | Descripción |
+|-------|-------------|
+| No se elimina ninguna versión | Las versiones son punto de rollback y referencia histórica |
+| `src/firmware/` = versión activa | Siempre refleja el firmware cargado en el Arduino |
+| Cada versión tiene `VERSION.md` | Describe cambios, parámetros y estado |
+| Nueva versión = nuevo directorio | Nunca se sobreescribe el contenido de una versión cerrada |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| PIController sin cambios | El bug estaba en la capa de lectura del sensor y en el escalado, no en la lógica PI |
+| ALPHA_FILTRO = 0.3 como valor inicial | Conservador — suaviza sin introducir retraso excesivo |
+| PWM_ARRANQUE = 60 como valor inicial | Valor típico para bombas DC de pequeño formato |
+| Serial con campo PVR | Permite ver simultáneamente el caudal raw y filtrado para diagnosticar el filtro |
+
+### Pendientes
+
+- [ ] Medir PWM_ARRANQUE empíricamente con la bomba real
+- [ ] Probar v2.0 en prototipo: verificar que el caudal es continuo y estable
+- [ ] Evaluar ALPHA_FILTRO: subir a 0.5 si la respuesta se siente lenta
+- [ ] Sintonizar KP y KI con datos de respuesta al escalón (Ziegler-Nichols)
+- [ ] Registrar resultados en `test/integration/procedimiento-validacion.md`
+- [ ] Si los resultados son buenos, cerrar v2.0 y definir si se requiere v3.0
+
+---
+
 ## Resumen del proyecto
 
-### Total de archivos: 36
+### Total de archivos: 49
 
 | Categoría | Archivos | Última sesión |
 |---|---|---|
-| **Código fuente** (`src/`) | 4 | 005 |
-| **Arduino IDE** (`ArduinoIDEcontrol-caudal/`) | 4 | 005 |
+| **Código fuente activo** (`src/firmware/`) | 4 | 006 |
+| **Versión v1.0** (`src/versions/v1.0/`) | 5 | 006 |
+| **Versión v2.0** (`src/versions/v2.0/`) | 5 | 006 |
+| **Arduino IDE v1.0** (`ArduinoIDEcontrol-caudal/v1.0/`) | 4 | 006 |
+| **Arduino IDE v2.0** (`ArduinoIDEcontrol-caudal/v2.0/`) | 4 | 006 |
 | **Hardware** (`hardware/`) | 6 | 002 |
 | **Scripts** (`scripts/`) | 5 | 003 |
-| **Tests** (`test/`) | 2 | 005 |
+| **Tests** (`test/`) | 2 | 006 |
 | **Documentación** (`docs/`) | 6 | 005 |
 | **Assets** (`assets/`) | 1 | 005 |
 | **GitHub** (`.github/`) | 3 | 003 |
 | **Raíz** | 3 | 003 |
-| **Sesiones** | 2 | 005 |
-| **Total** | **36** | |
+| **Sesiones** | 3 | 006 |
+| **Total** | **51** | |
 
-### Estado del proyecto: LISTO PARA PRUEBA EN PROTOTIPO
+### Estado del proyecto: v2.0 LISTA PARA PRUEBA EN PROTOTIPO
 
-El firmware tiene todos los bugs corregidos y las mejoras implementadas. La documentación está sincronizada con el código. El siguiente paso es la prueba física en el prototipo real para validar el comportamiento del sistema y realizar la sintonización final de KP y KI.
+v1.0 congelada y documentada. v2.0 implementada con compensación de zona
+muerta, filtro paso bajo y TS corregido. El siguiente paso es la prueba
+física del prototipo con v2.0 para validar las correcciones y determinar
+si se requiere una v3.0.
