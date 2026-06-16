@@ -2,72 +2,65 @@
 #define CONFIG_H
 
 // ============================================================
-// Configuracion del Sistema de Control de Caudal  -  v2.0
+// Configuracion del Sistema de Control de Caudal  -  v3.0
 // ============================================================
-// Cambios respecto a v1.0:
-//   . TS: 0.1 s -> 0.5 s  (mas pulsos por ventana, medicion estable)
-//   . PWM_ARRANQUE: nuevo  (compensa zona muerta de la bomba)
-//   . ALPHA_FILTRO: nuevo  (filtro paso bajo exponencial en caudal)
+// Cambios respecto a v2.0:
+//   . PIN_BOTON, PIN_POT_KP, PIN_POT_KI: sintonizacion en campo
+//   . KP_MIN/MAX, KI_MIN/MAX: rangos de ajuste
+//   . DEBOUNCE_MS: antirrebote del pulsador
+//   . LCD_T_NORMAL: pantalla principal ampliada a 20 s
 // ============================================================
 
 // ---------- PINES DE CONEXION ----------
-// Pin 2:  Senal del sensor GFS401 (cable amarillo)
-//         El Arduino cuenta cada pulso mediante interrupcion
-#define PIN_SENSOR       2
+#define PIN_SENSOR       2    // GFS401 (interrupcion RISING)
+#define PIN_PWM          9    // L298N ENA (PWM velocidad bomba)
+#define PIN_IN1          7    // L298N IN1 (direccion fija HIGH)
+#define PIN_IN2          8    // L298N IN2 (direccion fija LOW)
+#define PIN_POT          A0   // Potenciometro SetPoint
 
-// Pin 9:  Salida PWM para controlar la velocidad de la bomba
-//         0 = bomba detenida  |  255 = bomba a maxima velocidad
-#define PIN_PWM          9
-
-// Pines 7 y 8: Direccion de giro del L298N
-// IN1=HIGH, IN2=LOW -> bomba hacia adelante (direccion fija)
-#define PIN_IN1          7
-#define PIN_IN2          8
-
-// Pin A0: Potenciometro de SetPoint
-// 0V -> 0 L/min  |  5V -> SP_MAX L/min
-#define PIN_POT          A0
+// Nuevos en v3.0
+#define PIN_BOTON        3    // Pulsador modo ajuste (INPUT_PULLUP)
+#define PIN_POT_KP       A1   // Potenciometro ganancia proporcional
+#define PIN_POT_KI       A2   // Potenciometro ganancia integral
 
 // ---------- SENSOR GFS401 ----------
-// 5880 pulsos por litro (dato del fabricante)
 #define PULSOS_POR_LITRO  5880.0
 
 // ---------- CONTROLADOR PI ----------
-// KP y KI son valores iniciales de Ziegler-Nichols.
-// Sintonizar experimentalmente tras la prueba de escalon.
-#define KP                2.0
-#define KI                0.5
-
-// TS = 0.5 s (aumentado desde 0.1 s en v1.0)
-// A 1 L/min se cuentan ~49 pulsos en 0.5 s (vs ~10 pulsos en 0.1 s).
-// Mas pulsos por ventana -> lectura de caudal mas estable -> PI mas suave.
-#define TS                0.5
+#define KP                2.0   // Valor inicial (ajustable en campo)
+#define KI                0.5   // Valor inicial (ajustable en campo)
+#define TS                0.5   // Periodo de muestreo (s)
 
 #define PWM_MIN           0
 #define PWM_MAX           255
 
 // ---------- ZONA MUERTA DE LA BOMBA ----------
-// Por debajo de PWM_ARRANQUE el motor no vence la friccion estatica.
-// Sin esta compensacion el integrador acumula hasta que la bomba
-// arranca de golpe, produciendo las fluctuaciones bruscas observadas.
-//
-// Como medir PWM_ARRANQUE:
-//   1. Subir el PWM manualmente de 5 en 5 desde 0.
-//   2. El primer valor donde la bomba empieza a girar = PWM_ARRANQUE.
-//   Valor inicial conservador: 60. Rango tipico: 50-100.
+// Medir empiricamente: subir PWM de 5 en 5 hasta que la bomba arranque
 #define PWM_ARRANQUE      60
 
-// ---------- FILTRO PASO BAJO (medicion de caudal) ----------
-// Filtro exponencial: caudal = a x raw + (1-a) x caudal_anterior
-//   a = 1.0 -> sin filtro (igual que v1.0)
-//   a = 0.3 -> suavizado moderado (valor inicial recomendado)
-// Si la respuesta al escalon se siente lenta, subir a a 0.5.
+// ---------- FILTRO PASO BAJO ----------
+// caudal = a x raw + (1-a) x anterior  |  subir a 0.5 si respuesta lenta
 #define ALPHA_FILTRO      0.3
 
-// ---------- LCD 16x2 (con modulo I2C) ----------
+// ---------- RANGOS DE AJUSTE DE GANANCIAS (v3.0) ----------
+#define KP_MIN            0.1f
+#define KP_MAX            10.0f
+#define KI_MIN            0.0f
+#define KI_MAX            5.0f
+
+// ---------- PULSADOR (antirrebote) ----------
+#define DEBOUNCE_MS       50
+
+// ---------- LCD 16x2 ----------
 #define LCD_DIR           0x27
 #define LCD_COLS          16
 #define LCD_FILAS         2
+
+// Duracion de cada pantalla del ciclo LCD (milisegundos)
+// Ciclo total = 20000 + 2000 + 2000 = 24000 ms
+#define LCD_T_NORMAL      20000UL   // Pantalla principal (SP, PV, E, PWM)
+#define LCD_T_POT          2000UL   // Pantalla potenciometro (ADC, V, SP)
+#define LCD_T_PWM          2000UL   // Pantalla potencia (PWM %, 0-255)
 
 // ---------- POTENCIOMETRO (SetPoint) ----------
 #define SP_MAX            6.0

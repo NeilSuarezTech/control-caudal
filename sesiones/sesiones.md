@@ -14,7 +14,7 @@
 | [Sesión 004](#sesión-004) | Junio 2026 | Nota técnica: corrección de escalado PI en prototipo real |
 | [Sesión 005](#sesión-005) | Junio 2026 | Implementación de mejoras y corrección de bugs |
 | [Sesión 006](#sesión-006) | Junio 2026 | Sistema de versiones + firmware v2.0 (zona muerta, filtro, TS=0.5) |
-| Sesión 007 *(planificada)* | Pendiente | v3.0: pulsador + 2 potenciómetros para ajuste de KP/KI en campo |
+| [Sesión 007](#sesión-007) | Junio 2026 | v3.0: pulsador + 2 potenciómetros para ajuste de KP/KI en campo |
 
 ---
 
@@ -570,24 +570,126 @@ caudal = ALPHA_FILTRO * caudal_raw + (1.0 - ALPHA_FILTRO) * caudal;
 
 | Categoría | Archivos | Última sesión |
 |---|---|---|
-| **Código fuente activo** (`src/firmware/`) | 4 | 006 |
+| **Código fuente activo** (`src/firmware/`) | 4 | 007 |
 | **Versión v1.0** (`src/versions/v1.0/`) | 5 | 006 |
 | **Versión v2.0** (`src/versions/v2.0/`) | 5 | 006 |
+| **Versión v3.0** (`src/versions/v3.0/`) | 5 | 007 |
 | **Arduino IDE v1.0** (`ArduinoIDEcontrol-caudal/v1.0/`) | 4 | 006 |
 | **Arduino IDE v2.0** (`ArduinoIDEcontrol-caudal/v2.0/`) | 4 | 006 |
-| **Hardware** (`hardware/`) | 6 | 002 |
+| **Arduino IDE v3.0** (`ArduinoIDEcontrol-caudal/v3.0/`) | 4 | 007 |
+| **Hardware** (`hardware/`) | 6 | 007 |
 | **Scripts** (`scripts/`) | 5 | 003 |
 | **Tests** (`test/`) | 2 | 006 |
 | **Documentación** (`docs/`) | 6 | 005 |
 | **Assets** (`assets/`) | 1 | 005 |
 | **GitHub** (`.github/`) | 3 | 003 |
 | **Raíz** | 3 | 003 |
-| **Sesiones** | 3 | 006 |
-| **Total** | **51** | |
+| **Sesiones** | 4 | 007 |
+| **Total** | **60** | |
 
-### Estado del proyecto: v2.0 LISTA PARA PRUEBA EN PROTOTIPO
+### Estado del proyecto: v3.0 LISTA PARA CARGAR AL ARDUINO
 
-v1.0 congelada y documentada. v2.0 implementada con compensación de zona
-muerta, filtro paso bajo y TS corregido. El siguiente paso es la prueba
-física del prototipo con v2.0 para validar las correcciones y determinar
-si se requiere una v3.0.
+v3.0 implementada con sintonización de KP/KI en campo mediante pulsador y
+dos potenciómetros. Pantalla principal ampliada a 20 s. Serial incluye
+KP y KI activos en cada línea de reporte.
+
+---
+
+## Sesión 007 — Firmware v3.0: sintonización de ganancias en campo
+
+- **Fecha:** Junio 2026
+- **Estado:** Completada
+
+### Objetivo
+Implementar la sintonización de KP y KI en tiempo real mediante un pulsador
+y dos potenciómetros físicos, sin necesidad de reprogramar el Arduino.
+Ampliar la pantalla principal del LCD a 20 segundos.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v3.0/config.h` | PIN_BOTON, PIN_POT_KP/KI, rangos KP/KI, DEBOUNCE_MS, LCD_T_NORMAL=20 s |
+| `src/versions/v3.0/control-caudal.ino` | Máquina de estados MODO_NORMAL/AJUSTE, antirrebote, pantalla SET |
+| `src/versions/v3.0/PIController.{h,cpp}` | Sin cambios respecto a v2.0 |
+| `src/versions/v3.0/VERSION.md` | Descripción de mejoras de v3.0 |
+| `ArduinoIDEcontrol-caudal/v3.0/control-caudal/*` | Copia plana v3.0 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | Actualizado a v3.0 |
+| `src/firmware/control-caudal.ino` | Actualizado a v3.0 |
+| `hardware/schematics/wiring-diagram.md` | Pines 3, A1, A2; diagrama ASCII actualizado; tabla detallada de pulsador y pots |
+| `hardware/bom/bill-of-materials.md` | Pulsador SW1 y potenciómetros R2/R3 agregados; tabla de pines v3.0 |
+| `sesiones/sesiones.md` | Sesión 007 registrada; índice y resumen actualizados |
+
+### Hardware nuevo en v3.0
+
+| Componente | Pin | Función |
+|------------|-----|---------|
+| Pulsador N.O. | Pin 3 (INPUT_PULLUP) | Alterna MODO_NORMAL ↔ MODO_AJUSTE |
+| Potenciómetro KP 10 kΩ | A1 | Ajusta KP en rango 0.1–10.0 |
+| Potenciómetro KI 10 kΩ | A2 | Ajusta KI en rango 0.0–5.0 |
+
+### Mejoras de software en v3.0
+
+#### 1. Máquina de estados (MODO_NORMAL / MODO_AJUSTE)
+
+```
+MODO_NORMAL  --[boton]-->  MODO_AJUSTE
+  PI activo                  PI suspendido
+  LCD: 3 pantallas (24 s)    LCD: [SET] KP / KI
+  PWM actualizado            PWM congelado
+
+             <--[boton]--   pi.setGains() + pi.reset()
+```
+
+#### 2. Antirrebote por flanco descendente
+
+```cpp
+if (estado == LOW && boton_prev == HIGH
+    && (millis() - boton_t) > DEBOUNCE_MS) { ... }
+```
+
+#### 3. Pantalla principal ampliada a 20 s
+
+```cpp
+#define LCD_T_NORMAL  20000UL   // era 6000 ms en v2.0
+#define LCD_T_POT      2000UL
+#define LCD_T_PWM      2000UL
+// Ciclo total: 24 s
+```
+
+Los tiempos son configurables directamente en `config.h`.
+
+#### 4. Serial ampliado con KP y KI activos
+
+```
+SP:3.00,PV:2.85,PVR:3.20,E:0.15,PWM:142,KP:2.00,KI:0.50
+```
+
+Permite registrar exactamente qué ganancias se usaron en cada prueba.
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| PWM congelado en MODO_AJUSTE | La bomba mantiene el flujo mientras se ajustan ganancias, facilitando la sintonización visual |
+| lcd.clear() al cambiar de modo | Evita artefactos visuales entre pantallas |
+| setpoint_anterior = -1.0 al salir del ajuste | Fuerza reset del integrador en el primer ciclo tras aplicar nuevas ganancias |
+| lcd_cycle_start = millis() al salir | El usuario siempre ve la pantalla principal al volver al modo normal |
+| KP_MIN = 0.1 (no 0.0) | Evitar KP = 0 que desactivaría la parte proporcional completamente |
+
+### Pendientes
+
+- [ ] Cargar v3.0 al Arduino y verificar comportamiento del pulsador
+- [ ] Medir PWM_ARRANQUE empíricamente con la bomba real
+- [ ] Ajustar KP y KI en campo observando respuesta en el LCD
+- [ ] Registrar KP/KI optimos en `src/versions/v3.0/VERSION.md` tras prueba
+- [ ] Sintonizar con Ziegler-Nichols y comparar con ajuste manual
