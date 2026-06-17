@@ -2,13 +2,12 @@
 #define CONFIG_H
 
 // ============================================================
-// Configuracion del Sistema de Control de Caudal  -  v3.0
+// Configuracion del Sistema de Control de Caudal  -  v3.1
 // ============================================================
-// Cambios respecto a v2.0:
-//   . PIN_BOTON, PIN_POT_KP, PIN_POT_KI: sintonizacion en campo
-//   . KP_MIN/MAX, KI_MIN/MAX: rangos de ajuste
-//   . DEBOUNCE_MS: antirrebote del pulsador
-//   . LCD_T_NORMAL: pantalla principal ampliada a 20 s
+// Cambios respecto a v3.0:
+//   . DIAG_*: parametros de la fase de diagnostico al arranque
+//   . BTN_OK_MS: duracion de pantalla "PULSADOR OK"
+//   . CONFIRMAR_TIMEOUT_MS: tiempo en espera antes de FASE_ESPERA
 // ============================================================
 
 // ---------- PINES DE CONEXION ----------
@@ -50,6 +49,16 @@
 
 // ---------- PULSADOR (antirrebote) ----------
 #define DEBOUNCE_MS       50
+
+// ---------- FASE DIAGNOSTICO (arranque) ----------
+#define DIAG_PUMP_CYCLE_MS   5000UL  // bomba ON/OFF cada 5 s en diagnostico
+#define DIAG_PUMP_PWM        150     // PWM fijo durante prueba de bomba
+#define DIAG_SCREEN_MS       3000UL  // duracion de cada pantalla diagnostico
+#define DIAG_DRAW_MS          300UL  // refresco LCD en diagnostico
+
+// ---------- SECUENCIA DE ARRANQUE ----------
+#define BTN_OK_MS          3000UL   // tiempo que se muestra "PULSADOR OK"
+#define CONFIRMAR_TIMEOUT_MS 30000UL // timeout en pantalla confirmar -> espera
 
 // ---------- LCD 16x2 ----------
 #define LCD_DIR           0x27

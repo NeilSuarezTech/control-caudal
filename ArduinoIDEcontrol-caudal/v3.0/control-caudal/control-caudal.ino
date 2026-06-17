@@ -43,11 +43,13 @@ void verificar_boton() {
         && (millis() - boton_t) > DEBOUNCE_MS) {
         boton_t = millis();
         if (!modo_ajuste) {
+            noInterrupts(); pulsos = 0; interrupts(); // descarta pulsos acumulados
             modo_ajuste = true;
             lcd.clear();
         } else {
             pi.setGains(kp_nuevo, ki_nuevo);
             pi.reset();
+            caudal            = 0.0; // descarta lectura EMA contaminada
             setpoint_anterior = -1.0;
             lcd_cycle_start   = millis();
             modo_ajuste = false;
