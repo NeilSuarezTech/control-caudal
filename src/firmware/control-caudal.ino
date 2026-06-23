@@ -8,21 +8,19 @@ PIController pi(KP, KI, TS, 0.0, SP_MAX);
 
 // ---- Maquina de estados del sistema -----------------------------
 typedef enum {
-    FASE_DIAGNOSTICO,   // 0: diagnostico de hardware al arranque
-    FASE_BTN_OK,        // 1: confirmacion visual del pulsador (3 s)
-    FASE_CONFIRMAR,     // 2: pregunta si iniciar control (timeout 30 s)
-    FASE_ESPERA,        // 3: sistema detenido, bomba apagada
-    FASE_CONTROL        // 4: lazo PI activo (comportamiento v3.0)
+    FASE_DIAGNOSTICO,
+    FASE_BTN_OK,
+    FASE_CONFIRMAR,
+    FASE_ESPERA,
+    FASE_CONTROL
 } EstadoSistema;
 
-EstadoSistema estado      = FASE_DIAGNOSTICO;
-bool          modo_ajuste = false;  // sub-estado dentro de FASE_CONTROL
-bool          lcd_redraw  = true;   // true = redibujar pantalla estatica
+EstadoSistema estado     = FASE_DIAGNOSTICO;
+bool          lcd_redraw = true;
 
 // ---- Variables del lazo de control ------------------------------
 volatile unsigned long pulsos    = 0;
 unsigned long tiempo_anterior    = 0;
-unsigned long lcd_cycle_start    = 0;
 
 float caudal_raw        = 0.0;
 float caudal            = 0.0;
@@ -33,7 +31,14 @@ int   pwm_out           = 0;
 float kp_nuevo          = KP;
 float ki_nuevo          = KI;
 
-// ---- Variables del diagnostico (FASE_DIAGNOSTICO) ---------------
+// ---- Contador de litros -----------------------------------------
+float litros_total = 0.0;
+
+// ---- Navegacion de pantallas ------------------------------------
+// 0: Principal | 1: Pot | 2: Potencia | 3: Litros | 4: Ajuste KP/KI
+int lcd_pantalla = 0;
+
+// ---- Variables del diagnostico ----------------------------------
 bool          diag_pump_on      = false;
 unsigned long diag_pump_timer   = 0;
 int           diag_screen       = 0;
@@ -41,13 +46,15 @@ int           diag_screen_prev  = -1;
 unsigned long diag_screen_timer = 0;
 unsigned long diag_draw_timer   = 0;
 
-// ---- Temporizadores de secuencia de arranque --------------------
-unsigned long fase_timer      = 0;   // BTN_OK: mide los 3 s
-unsigned long confirmar_timer = 0;   // CONFIRMAR: mide timeout 30 s
+// ---- Temporizadores de arranque ---------------------------------
+unsigned long fase_timer      = 0;
+unsigned long confirmar_timer = 0;
 
 // ---- Pulsador ---------------------------------------------------
-bool          boton_prev = HIGH;
-unsigned long boton_t    = 0;
+bool          boton_prev    = HIGH;
+unsigned long boton_t       = 0;
+unsigned long boton_press_t = 0;
+bool          boton_held    = false;
 
 // ---- Serial -----------------------------------------------------
 unsigned long serial_anterior = 0;
@@ -68,75 +75,98 @@ float calcular_caudal() {
 }
 
 // ================================================================
-// PULSADOR: logica diferente segun la fase activa
+// PULSADOR
+// Fases no-CONTROL: accion en flanco de bajada (igual que v3.1)
+// FASE_CONTROL:     accion en flanco de subida segun duracion
+//   < LONG_PRESS_MS -> pulsacion corta -> avanzar pantalla
+//   >= LONG_PRESS_MS -> pulsacion larga -> ir a ajuste KP/KI
 // ================================================================
 void verificar_boton() {
     bool est = digitalRead(PIN_BOTON);
-    if (est == LOW && boton_prev == HIGH
-        && (millis() - boton_t) > DEBOUNCE_MS) {
-        boton_t = millis();
+    unsigned long ahora = millis();
+
+    // Flanco de bajada
+    if (est == LOW && boton_prev == HIGH && (ahora - boton_t) > DEBOUNCE_MS) {
+        boton_t       = ahora;
+        boton_press_t = ahora;
+        boton_held    = true;
 
         switch (estado) {
-
             case FASE_DIAGNOSTICO:
                 noInterrupts(); pulsos = 0; interrupts();
-                analogWrite(PIN_PWM, 0);    // detener bomba de prueba
-                fase_timer = millis();
+                analogWrite(PIN_PWM, 0);
+                fase_timer = ahora;
                 estado     = FASE_BTN_OK;
                 lcd.clear();
                 lcd_redraw = true;
                 break;
 
             case FASE_BTN_OK:
-                // transicion automatica por timer, ignorar aqui
                 break;
 
             case FASE_CONFIRMAR:
                 noInterrupts(); pulsos = 0; interrupts();
                 caudal            = 0.0;
+                litros_total      = 0.0;
                 pi.reset();
                 setpoint_anterior = -1.0;
-                lcd_cycle_start   = millis();
-                tiempo_anterior   = millis();
-                modo_ajuste       = false;
+                tiempo_anterior   = ahora;
+                lcd_pantalla      = 0;
                 estado            = FASE_CONTROL;
                 lcd.clear();
                 break;
 
             case FASE_ESPERA:
-                confirmar_timer = millis();
+                confirmar_timer = ahora;
                 estado          = FASE_CONFIRMAR;
                 lcd.clear();
                 lcd_redraw = true;
                 break;
 
             case FASE_CONTROL:
-                if (!modo_ajuste) {
-                    noInterrupts(); pulsos = 0; interrupts();
-                    modo_ajuste = true;
-                    lcd.clear();
-                } else {
+                // Se procesa en flanco de subida
+                break;
+        }
+    }
+
+    // Flanco de subida: solo aplica en FASE_CONTROL
+    if (est == HIGH && boton_prev == LOW && boton_held) {
+        boton_held = false;
+        if (estado == FASE_CONTROL) {
+            unsigned long dur = ahora - boton_press_t;
+            if (dur >= LONG_PRESS_MS) {
+                // Pulsacion larga: ir a pantalla de ajuste KP/KI
+                kp_nuevo     = leer_kp();
+                ki_nuevo     = leer_ki();
+                lcd_pantalla = 4;
+                lcd.clear();
+            } else {
+                if (lcd_pantalla == 4) {
+                    // Salir del ajuste: aplicar ganancias y volver a pantalla 0
                     pi.setGains(kp_nuevo, ki_nuevo);
                     pi.reset();
                     caudal            = 0.0;
                     setpoint_anterior = -1.0;
-                    lcd_cycle_start   = millis();
-                    modo_ajuste       = false;
+                    lcd_pantalla      = 0;
+                    lcd.clear();
+                } else {
+                    // Avanzar a la siguiente pantalla
+                    lcd_pantalla = (lcd_pantalla + 1) % 4;
                     lcd.clear();
                 }
-                break;
+            }
         }
     }
+
     boton_prev = est;
 }
 
 // ================================================================
-// FASE_DIAGNOSTICO: muestra entradas y cicla la bomba
+// FASE_DIAGNOSTICO
 // ================================================================
 void loop_diagnostico() {
     unsigned long ahora = millis();
 
-    // Ciclo bomba de prueba
     if (ahora - diag_pump_timer >= DIAG_PUMP_CYCLE_MS) {
         diag_pump_on    = !diag_pump_on;
         diag_pump_timer = ahora;
@@ -160,10 +190,7 @@ void loop_diagnostico() {
     bool changed = (diag_screen != diag_screen_prev);
     if (changed || (ahora - diag_draw_timer >= DIAG_DRAW_MS)) {
         diag_draw_timer = ahora;
-        if (changed) {
-            lcd.clear();
-            diag_screen_prev = diag_screen;
-        }
+        if (changed) { lcd.clear(); diag_screen_prev = diag_screen; }
 
         switch (diag_screen) {
             case 0:
@@ -190,7 +217,7 @@ void loop_diagnostico() {
 }
 
 // ================================================================
-// FASE_BTN_OK: muestra confirmacion 3 s y avanza solo
+// FASE_BTN_OK
 // ================================================================
 void loop_btn_ok() {
     if (lcd_redraw) {
@@ -207,7 +234,7 @@ void loop_btn_ok() {
 }
 
 // ================================================================
-// FASE_CONFIRMAR: espera confirmacion; timeout 30 s -> ESPERA
+// FASE_CONFIRMAR
 // ================================================================
 void loop_confirmar() {
     if (lcd_redraw) {
@@ -223,7 +250,7 @@ void loop_confirmar() {
 }
 
 // ================================================================
-// FASE_ESPERA: bomba apagada, espera que el usuario actue
+// FASE_ESPERA
 // ================================================================
 void loop_espera() {
     if (lcd_redraw) {
@@ -234,7 +261,7 @@ void loop_espera() {
 }
 
 // ================================================================
-// FASE_CONTROL: lazo PI completo (igual a v3.0 + fixes)
+// FASE_CONTROL
 // ================================================================
 void loop_control() {
     unsigned long ahora = millis();
@@ -244,7 +271,7 @@ void loop_control() {
 
     if (dt >= (unsigned long)(TS * 1000)) {
 
-        if (modo_ajuste) {
+        if (lcd_pantalla == 4) {
             kp_nuevo = leer_kp();
             ki_nuevo = leer_ki();
             lcd.setCursor(0, 0);
@@ -255,6 +282,7 @@ void loop_control() {
         } else {
             caudal_raw = calcular_caudal();
             caudal = ALPHA_FILTRO * caudal_raw + (1.0f - ALPHA_FILTRO) * caudal;
+            litros_total += caudal * (TS / 60.0f);
 
             if (fabs(setpoint - setpoint_anterior) > 0.05f) {
                 pi.reset();
@@ -272,35 +300,43 @@ void loop_control() {
             }
             analogWrite(PIN_PWM, pwm_out);
 
-            unsigned long ciclo_ms = ahora - lcd_cycle_start;
+            switch (lcd_pantalla) {
+                case 0:
+                    lcd.setCursor(0, 0);
+                    lcd.print("SP:"); lcd.print(setpoint, 1);
+                    lcd.print(" PV:"); lcd.print(caudal, 1); lcd.print("      ");
+                    lcd.setCursor(0, 1);
+                    lcd.print("E:"); lcd.print(error, 1);
+                    lcd.print(" PWM:"); lcd.print(pwm_out); lcd.print("   ");
+                    break;
 
-            if (ciclo_ms < LCD_T_NORMAL) {
-                lcd.setCursor(0, 0);
-                lcd.print("SP:"); lcd.print(setpoint, 1);
-                lcd.print(" PV:"); lcd.print(caudal, 1); lcd.print("      ");
-                lcd.setCursor(0, 1);
-                lcd.print("E:"); lcd.print(error, 1);
-                lcd.print(" PWM:"); lcd.print(pwm_out); lcd.print("   ");
-            }
-            else if (ciclo_ms < LCD_T_NORMAL + LCD_T_POT) {
-                int   adc  = analogRead(PIN_POT);
-                float volt = (adc / 1023.0f) * 5.0f;
-                lcd.setCursor(0, 0);
-                lcd.print("ADC:"); lcd.print(adc);
-                lcd.print(" "); lcd.print(volt, 1); lcd.print("V   ");
-                lcd.setCursor(0, 1);
-                lcd.print("SP:"); lcd.print(setpoint, 1); lcd.print(" L/min   ");
-            }
-            else {
-                float pct = (pwm_out * 100.0f) / 255.0f;
-                lcd.setCursor(0, 0);
-                lcd.print("PWM: "); lcd.print(pwm_out); lcd.print("/255 ");
-                lcd.setCursor(0, 1);
-                lcd.print(pct, 1); lcd.print("%         ");
-            }
+                case 1: {
+                    int   adc  = analogRead(PIN_POT);
+                    float volt = (adc / 1023.0f) * 5.0f;
+                    lcd.setCursor(0, 0);
+                    lcd.print("ADC:"); lcd.print(adc);
+                    lcd.print(" "); lcd.print(volt, 1); lcd.print("V   ");
+                    lcd.setCursor(0, 1);
+                    lcd.print("SP:"); lcd.print(setpoint, 1); lcd.print(" L/min   ");
+                    break;
+                }
 
-            if (ciclo_ms >= LCD_T_NORMAL + LCD_T_POT + LCD_T_PWM)
-                lcd_cycle_start = ahora;
+                case 2: {
+                    float pct = (pwm_out * 100.0f) / 255.0f;
+                    lcd.setCursor(0, 0);
+                    lcd.print("PWM: "); lcd.print(pwm_out); lcd.print("/255 ");
+                    lcd.setCursor(0, 1);
+                    lcd.print(pct, 1); lcd.print("%         ");
+                    break;
+                }
+
+                case 3:
+                    lcd.setCursor(0, 0);
+                    lcd.print("TOTAL LITROS:   ");
+                    lcd.setCursor(0, 1);
+                    lcd.print(litros_total, 2); lcd.print(" L        ");
+                    break;
+            }
         }
 
         tiempo_anterior = ahora;
@@ -308,7 +344,7 @@ void loop_control() {
 }
 
 // ================================================================
-// SERIAL: reporte activo en todas las fases
+// SERIAL
 // ================================================================
 void loop_serial() {
     unsigned long ahora = millis();
@@ -323,7 +359,8 @@ void loop_serial() {
         Serial.print(",KP:");   Serial.print(kp_nuevo,   2);
         Serial.print(",KI:");   Serial.print(ki_nuevo,   2);
         Serial.print(",BTN:");  Serial.print(digitalRead(PIN_BOTON));
-        Serial.print(",MOD:");  Serial.println(modo_ajuste ? 1 : 0);
+        Serial.print(",PAN:");  Serial.print(lcd_pantalla);
+        Serial.print(",LT:");   Serial.println(litros_total, 2);
     }
 }
 
@@ -346,7 +383,7 @@ void setup() {
     lcd.init();
     lcd.backlight();
     lcd.setCursor(0, 0); lcd.print("Control Caudal");
-    lcd.setCursor(0, 1); lcd.print("v3.1 Iniciando");
+    lcd.setCursor(0, 1); lcd.print("v3.2 Iniciando");
     delay(1500);
     lcd.clear();
 

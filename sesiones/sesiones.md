@@ -15,6 +15,8 @@
 | [Sesión 005](#sesión-005) | Junio 2026 | Implementación de mejoras y corrección de bugs |
 | [Sesión 006](#sesión-006) | Junio 2026 | Sistema de versiones + firmware v2.0 (zona muerta, filtro, TS=0.5) |
 | [Sesión 007](#sesión-007) | Junio 2026 | v3.0: pulsador + 2 potenciómetros para ajuste de KP/KI en campo |
+| [Sesión 008](#sesión-008) | Junio 2026 | v3.1: diagnóstico integrado al arranque (máquina de estados completa) |
+| [Sesión 009](#sesión-009) | Junio 2026 | v3.2 + v3.3: navegación LCD, contador litros, calibración empírica |
 
 ---
 
@@ -587,11 +589,11 @@ caudal = ALPHA_FILTRO * caudal_raw + (1.0 - ALPHA_FILTRO) * caudal;
 | **Sesiones** | 4 | 007 |
 | **Total** | **60** | |
 
-### Estado del proyecto: v3.0 LISTA PARA CARGAR AL ARDUINO
+### Estado del proyecto: v3.3 LISTA PARA CARGAR AL ARDUINO
 
-v3.0 implementada con sintonización de KP/KI en campo mediante pulsador y
-dos potenciómetros. Pantalla principal ampliada a 20 s. Serial incluye
-KP y KI activos en cada línea de reporte.
+v3.3 implementada con navegación manual de pantallas LCD, contador de litros
+calibrado empíricamente y rango de setpoint ajustado a la capacidad real
+de la bomba (0.8 L/min máximo).
 
 ---
 
@@ -689,7 +691,114 @@ Permite registrar exactamente qué ganancias se usaron en cada prueba.
 ### Pendientes
 
 - [ ] Cargar v3.0 al Arduino y verificar comportamiento del pulsador
-- [ ] Medir PWM_ARRANQUE empíricamente con la bomba real
+- [x] Medir PWM_ARRANQUE empíricamente con la bomba real ← completado en Sesión 009
 - [ ] Ajustar KP y KI en campo observando respuesta en el LCD
 - [ ] Registrar KP/KI optimos en `src/versions/v3.0/VERSION.md` tras prueba
 - [ ] Sintonizar con Ziegler-Nichols y comparar con ajuste manual
+
+---
+
+## Sesión 009 — Firmware v3.2 y v3.3: navegación LCD, contador litros, calibración
+
+- **Fecha:** 23 de Junio 2026
+- **Estado:** Completada
+
+### Objetivo
+Agregar navegación manual de pantallas LCD con el pulsador, implementar un
+contador de litros totales y calibrar empíricamente el sensor GFS401 y la
+capacidad real de la bomba.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `CLAUDE.md` | Guía del repositorio para Claude Code: comandos, arquitectura, política de versiones |
+| `ArduinoIDEcontrol-caudal/diagnostico/calibrar_pwm/calibrar_pwm.ino` | Sketch de calibración: pot A0 controla PWM 0-255, muestra pulsos en LCD y serial |
+| `src/versions/v3.2/config.h` | LONG_PRESS_MS=3000, sin LCD_T_*, pantallas 0-4 |
+| `src/versions/v3.2/control-caudal.ino` | Navegación LCD manual, contador litros, pulsación larga/corta |
+| `src/versions/v3.2/PIController.{h,cpp}` | Sin cambios respecto a v3.1 |
+| `src/versions/v3.2/VERSION.md` | Descripción de cambios v3.2 |
+| `ArduinoIDEcontrol-caudal/v3.2/control-caudal/*` | Copia plana v3.2 para Arduino IDE |
+| `src/versions/v3.3/config.h` | PULSOS_POR_LITRO=41689, SP_MAX=0.8 |
+| `src/versions/v3.3/control-caudal.ino` | Idéntico a v3.2 |
+| `src/versions/v3.3/PIController.{h,cpp}` | Sin cambios |
+| `src/versions/v3.3/VERSION.md` | Calibración empírica documentada |
+| `ArduinoIDEcontrol-caudal/v3.3/control-caudal/*` | Copia plana v3.3 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | Actualizado a v3.3 (PULSOS_POR_LITRO=41689, SP_MAX=0.8) |
+| `src/firmware/control-caudal.ino` | Actualizado a v3.2/v3.3 |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con src/firmware |
+| `sesiones/sesiones.md` | Sesiones 008 y 009 registradas; índice y resumen actualizados |
+
+### Mediciones empíricas realizadas
+
+| Medición | Resultado |
+|----------|-----------|
+| PWM umbral de arranque de la bomba | PWM = 53 (valor en config queda en 60, correcto) |
+| Fuente de alimentación requerida | 12V (9V insuficiente para mover la bomba) |
+| Capacidad real máxima de la bomba | 1 litro en 85 s = **0.706 L/min** |
+| Litros mostrados por sensor en 85 s | 7.09 L (con K=5880 original) |
+| Factor de calibración | 7.09 / 1.0 = 7.09 |
+| **PULSOS_POR_LITRO calibrado** | **5880 × 7.09 = 41689** |
+
+### Cambios principales en v3.2
+
+#### Navegación LCD manual con pulsador (FASE_CONTROL)
+
+| Acción | Resultado |
+|--------|-----------|
+| Pulsación corta (< 3 s) | Avanza pantalla: 0 → 1 → 2 → 3 → 0 |
+| Pulsación larga (≥ 3 s) | Va a pantalla 4 (ajuste KP/KI) |
+| Pulsación corta desde pantalla 4 | Aplica ganancias y vuelve a pantalla 0 |
+
+Pantallas disponibles:
+
+| # | Contenido |
+|---|-----------|
+| 0 | SP, PV, Error, PWM (principal) |
+| 1 | ADC, voltaje pot, SP en L/min |
+| 2 | PWM/255, porcentaje de potencia |
+| 3 | Litros totales acumulados |
+| 4 | Ajuste KP/KI en tiempo real |
+
+#### Contador de litros (v3.2)
+
+Integra el caudal filtrado en lugar de contar pulsos crudos, evitando
+que el ruido eléctrico del L298N infle el conteo:
+
+```cpp
+litros_total += caudal * (TS / 60.0f);   // caudal en L/min, TS en s
+```
+
+Se reinicia al entrar a FASE_CONTROL. Visible en pantalla 3 y serial (`LT:`).
+
+### Calibración en v3.3
+
+```
+PULSOS_POR_LITRO = 41689   // era 5880 (datasheet)
+SP_MAX           = 0.8     // era 6.0 (capacidad real bomba: 0.71 L/min)
+```
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Integrar caudal filtrado para litros | El ruido EMI del L298N genera pulsos espurios que inflan el conteo crudo |
+| Detección pulsación en flanco de subida (FASE_CONTROL) | Permite medir duración del pulso para diferenciar corto/largo |
+| LONG_PRESS_MS = 3000 ms | Tiempo suficiente para que el usuario distinga intencionalmente el ajuste |
+| SP_MAX = 0.8 en lugar de 6.0 | Da resolución útil al potenciómetro en el rango real de la bomba |
+| PULSOS_POR_LITRO = 41689 | Calibrado empíricamente: factor 7.09× respecto al datasheet |
+
+### Pendientes
+
+- [ ] Verificar que PV se estabilice cerca de 0.7 L/min con pot al máximo en v3.3
+- [ ] Resintonizar KP/KI con los nuevos valores calibrados
+- [ ] Registrar KP/KI óptimos tras prueba de campo
