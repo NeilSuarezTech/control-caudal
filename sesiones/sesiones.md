@@ -17,6 +17,11 @@
 | [Sesión 007](#sesión-007) | Junio 2026 | v3.0: pulsador + 2 potenciómetros para ajuste de KP/KI en campo |
 | [Sesión 008](#sesión-008) | Junio 2026 | v3.1: diagnóstico integrado al arranque (máquina de estados completa) |
 | [Sesión 009](#sesión-009) | Junio 2026 | v3.2 + v3.3: navegación LCD, contador litros, calibración empírica |
+| [Sesión 010](#sesión-010) | 09/07/2026 | v3.4: fix contador de pulsos en ajuste KP/KI, CI corregido, hallazgos de revisión |
+| [Sesión 011](#sesión-011) | 09/07/2026 | Deuda técnica: corrección de contaminación en v3.2, tests alineados a SP_MAX=0.8 |
+| [Sesión 012](#sesión-012) | 09/07/2026 | Investigación de ganancia derivativa (Kd) + plan v4.0 (PID con pot KD y ajuste en vivo) |
+| [Sesión 013](#sesión-013) | 09/07/2026 | Decisiones del plan v4.0 confirmadas: pin A3, timings, KD_MAX, y KP/KI también en vivo |
+| [Sesión 014](#sesión-014) | 09/07/2026 | Construcción de v4.0: controlador PID, pot KD (A3), doble pulsación, pantallas 4/5/6 en vivo |
 
 ---
 
@@ -802,3 +807,296 @@ SP_MAX           = 0.8     // era 6.0 (capacidad real bomba: 0.71 L/min)
 - [ ] Verificar que PV se estabilice cerca de 0.7 L/min con pot al máximo en v3.3
 - [ ] Resintonizar KP/KI con los nuevos valores calibrados
 - [ ] Registrar KP/KI óptimos tras prueba de campo
+
+---
+
+## Sesión 010 — Firmware v3.4: fix de contador de pulsos + revisión general
+
+- **Fecha:** 09/07/2026
+- **Estado:** Completada
+
+### Objetivo
+Revisar el estado general del proyecto (firmware activo, sincronización
+dual-source, versiones congeladas, tests, CI) y corregir los problemas
+detectados con mayor impacto: un bug funcional en la pantalla de ajuste
+KP/KI y un workflow de CI que nunca se ejecutaba.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v3.4/*` | Snapshot congelado de v3.4 (control-caudal.ino, config.h, PIController.{h,cpp}, VERSION.md) |
+| `ArduinoIDEcontrol-caudal/v3.4/control-caudal/*` | Copia plana v3.4 para Arduino IDE |
+| `sesiones/plan-mejoras-v3.5.md` | Plan de mejoras: deuda de versionado (contaminación de v3.2, tests desactualizados) y pendientes de campo (sintonización, verificación de PV) |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/control-caudal.ino` | `verificar_boton()`: se limpia `pulsos` al entrar y al salir de la pantalla 4 (ajuste KP/KI); se resetea también `caudal_raw` al salir |
+| `src/firmware/config.h` | Cabecera actualizada a v3.4 con changelog del fix; corregido el rótulo de versión (decía "v3.2" con contenido ya calibrado de v3.3) |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con `src/firmware` (regla dual-source) |
+| `.github/workflows/arduino-compile.yml` | `branches: [main]` → `branches: [master]` en `push` y `pull_request` |
+
+### Hallazgos de la revisión general (no corregidos en esta sesión)
+
+| Hallazgo | Detalle |
+|---|---|
+| **`src/versions/v3.2/config.h` contaminado** | Contiene `PULSOS_POR_LITRO=41689.0` y `SP_MAX=0.8` (valores calibrados de v3.3), pero el `VERSION.md` de v3.2 no menciona ninguna calibración — v3.2 debería conservar los valores de v3.1 (`5880.0` / `6.0`). Viola la regla de "nunca sobreescribir una versión cerrada" del `CLAUDE.md`: un rollback a v3.2 hoy entrega en realidad los parámetros de v3.3. |
+| **`test/unit/test_pi_controller.cpp` desactualizado** | Usa límites `[0, 6.0]` en vez del `SP_MAX=0.8` vigente desde v3.3. No invalida la lógica de los tests (son autocontenidos), pero ya no refleja el firmware real. |
+
+### Problema corregido: pico falso de PV al salir del ajuste KP/KI
+
+**Causa raíz:** en la pantalla 4 (ajuste KP/KI, acceso por pulsación
+larga), `loop_control()` no llama a `calcular_caudal()` — esa llamada
+vive en la rama `else` que solo se ejecuta en las pantallas 0–3. Sin
+embargo la ISR `contar_pulso()` sigue sumando pulsos del GFS401 durante
+todo el tiempo que el usuario pasa ajustando ganancias. Al volver a
+control, el reset existente (`pi.reset()`, `caudal = 0.0`,
+`setpoint_anterior = -1.0`) no incluía `pulsos = 0`, así que el primer
+`calcular_caudal()` dividía los pulsos acumulados durante *todo* el
+ajuste entre un `TS` fijo de 0.5 s — el mismo patrón que el bug de
+escalado corregido en v2.0 (pulsos de una ventana más larga divididos
+por un `TS` que asume una ventana corta).
+
+**Solución:** limpiar `pulsos` con `noInterrupts()/interrupts()` tanto
+al entrar a pantalla 4 (pulsación larga) como al salir de ella
+(pulsación corta desde pantalla 4). El efecto se refleja directamente
+en la pantalla 0/1 del LCD y en los campos `PV`/`PVR` del serial: ya no
+debe aparecer un salto de caudal justo después de aplicar nuevas
+ganancias.
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Limpiar `pulsos` en ambos extremos (entrada y salida de pantalla 4) | Cubre el caso de ajustes largos sin depender de en qué momento se detecta el problema; es simétrico con el resto de transiciones de fase, que también limpian `pulsos` al cambiar de contexto |
+| Promover a v3.4 en vez de editar v3.3 in-place | `src/versions/v3.3` ya estaba congelada como snapshot; editarla habría repetido el problema de contaminación detectado en v3.2 |
+| No corregir la contaminación de v3.2 en esta sesión | Requiere decidir si se reescribe el snapshot (excepción a la regla de versiones cerradas) o se documenta como conocido; queda en el plan de mejoras |
+| CI a `master` en vez de renombrar la rama del repo | Cambiar el nombre de la rama por defecto es una operación más disruptiva (afecta remotos, PRs abiertos); ajustar el workflow es la corrección mínima |
+
+### Pendientes
+
+- [ ] Cargar v3.4 al Arduino y verificar que no hay pico de PV al salir de la pantalla de ajuste
+- [ ] Verificar que el workflow de CI corre correctamente en el próximo push a `master`
+- [ ] Resolver la contaminación de `src/versions/v3.2/config.h` (ver plan de mejoras)
+- [ ] Actualizar límites de `test/unit/test_pi_controller.cpp` a `SP_MAX` vigente (ver plan de mejoras)
+- [ ] Verificar que PV se estabilice cerca de 0.7 L/min con pot al máximo (pendiente desde v3.3)
+- [ ] Resintonizar KP/KI en campo con los valores calibrados (pendiente desde v3.3)
+
+---
+
+## Sesión 011 — Deuda técnica: corrección de v3.2 y tests desactualizados
+
+- **Fecha:** 09/07/2026
+- **Estado:** Completada (ítems A.1 y A.2 de `plan-mejoras-v3.5.md`; los ítems B quedan pendientes de campo)
+
+### Objetivo
+Ejecutar los ítems de deuda técnica del `plan-mejoras-v3.5.md` (Sesión 010) que no requieren el prototipo físico: corregir la contaminación de `src/versions/v3.2/` y actualizar los límites del test unitario del PI al `SP_MAX` vigente.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/versions/v3.2/config.h` | `PULSOS_POR_LITRO` `41689.0`→`5880.0`, `SP_MAX` `0.8`→`6.0` (valores de v3.1, pre-calibración); cabecera de comentarios corregida |
+| `ArduinoIDEcontrol-caudal/v3.2/control-caudal/config.h` | Mismo cambio (espejo) |
+| `src/versions/v3.2/VERSION.md` | Nota de corrección agregada explicando el error de snapshot y el arreglo |
+| `test/unit/test_pi_controller.cpp` | Límites de salida `[0,6.0]`→`[0,0.8]` en los 9 tests; valores de SP/PV de entrada ajustados a rango 0–0.8 L/min; comentarios y cálculo del Test 9 recalculados |
+| `sesiones/plan-mejoras-v3.5.md` | Checklist de A.1 y A.2 marcado como hecho, con nota sobre verificación manual de los tests |
+
+### A.1 — Corrección de `src/versions/v3.2/config.h`
+
+Se confirmó en la Sesión 010 (vía `git log`) que el archivo nació ya
+contaminado con los valores calibrados de v3.3 en el mismo commit que
+creó ambas versiones — no había un snapshot limpio que recuperar del
+historial. Se reconstruyó manualmente con los valores de v3.1
+(`PULSOS_POR_LITRO=5880.0`, `SP_MAX=6.0`), consistentes con lo que
+describe el `VERSION.md` de v3.2 (que no menciona ninguna calibración).
+Se documentó el motivo del cambio directamente en el `VERSION.md` de
+v3.2 para que quede trazable para cualquiera que consulte ese snapshot
+en el futuro.
+
+### A.2 — Actualización de `test/unit/test_pi_controller.cpp`
+
+Los 9 tests usaban límites `[0, 6.0]` y valores de SP/PV en ese rango,
+heredados de antes de la calibración v3.3. Se cambiaron a `[0, 0.8]`
+(el `SP_MAX` vigente desde v3.3) y se recalcularon a mano los valores
+de entrada y las aserciones (en particular el Test 9, que verifica la
+acumulación exacta del integral).
+
+**Limitación:** este entorno no tiene un compilador de C++ disponible
+(`g++`, `gcc`, `cl`, `clang++` — ninguno encontrado en `PATH`), por lo
+que no se pudo compilar ni ejecutar `test_pi_controller.cpp` para
+confirmar el resultado. Se verificó el resultado esperado de los 9
+tests trazando a mano la lógica de `PIController::compute()` con los
+nuevos valores; todos dan el resultado esperado. Queda pendiente
+compilar y correr el binario en una máquina con toolchain de C++
+(`g++ -o test_pi test_pi_controller.cpp ../../src/firmware/PIController.cpp -I../../src/firmware`)
+para confirmarlo de forma automática.
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Corregir v3.2 in-place en vez de crear v3.2.1 | El snapshot no representa lo que corrió como v3.2; es un arreglo de un error de creación, no una nueva versión de firmware (no se tocó ningún `.ino`) |
+| Documentar la corrección en el propio `VERSION.md` de v3.2 | Deja trazabilidad para quien use ese snapshot como referencia de rollback, sin depender de que consulte `sesiones.md` |
+| Ajustar valores de entrada de los tests, no solo los límites del constructor | Con `SP_MAX=0.8`, dejar setpoints como `3.0` o `6.0` haría que los tests operen fuera del rango físico real, aunque el clamp los siga acotando — se prefirió que los tests reflejen escenarios realistas |
+
+### Pendientes
+
+- [ ] Compilar y ejecutar `test_pi_controller.cpp` en una máquina con `g++` para confirmar los 9 tests
+- [ ] Verificar que PV se estabilice cerca de 0.7 L/min con pot al máximo (ítem B.1 de `plan-mejoras-v3.5.md`)
+- [ ] Resintonizar KP/KI en campo con los valores calibrados (ítem B.2 de `plan-mejoras-v3.5.md`)
+- [ ] Cargar v3.4 al Arduino y verificar que no hay pico de PV al salir de la pantalla de ajuste (pendiente desde Sesión 010)
+
+---
+
+## Sesión 012 — Investigación de ganancia derivativa (Kd) + plan v4.0
+
+- **Fecha:** 09/07/2026
+- **Estado:** Completada (investigación y plan). Construcción pendiente de aprobación.
+
+### Objetivo
+Investigar en profundidad los principios de la ganancia derivativa (Kd) y su aplicación específica a este circuito, y diseñar un plan para incorporarla como PID con un potenciómetro dedicado (pin A3) y una pantalla de ajuste en vivo, accesible mediante un gesto de doble pulsación + confirmación en el pulsador existente. Sin escribir código todavía — queda pendiente de aprobación antes de construir.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `docs/nota-tecnica-ganancia-derivativa.md` | Investigación: PID continuo, derivada sobre medición vs. error (derivative kick), filtrado de la derivada, aplicación al ruido EMI ya documentado del L298N, impacto en anti-windup, sintonización con las fórmulas Ziegler-Nichols ya presentes en `docs/technical-documentation.md` |
+| `sesiones/plan-mejoras-v4.md` | Plan de diseño (no código): hardware (pot KD en A3), máquina de estados (pantallas 5 y 6, doble pulsación con ventana de 400 ms, confirmación con timeout de 10 s), cambios propuestos en `PIController` (Kd y memoria de medición previa encapsulados en la clase, anti-windup con D), decisiones abiertas para aprobación |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Derivar sobre `caudal` (filtrado), no sobre `caudal_raw` ni sobre el error | Evita amplificar el ruido EMI ya documentado (Sesión 009) y evita el "derivative kick" al cambiar el SetPoint; ver nota técnica §3–4 |
+| Pantalla de ajuste KD en vivo (PWM no se congela), a diferencia de la pantalla de KP/KI | El objetivo explícito del pedido es observar el efecto de Kd sobre la dinámica en tiempo real; además resulta más simple de implementar porque no requiere resetear nada al entrar/salir |
+| `_pv_prev` (memoria para la derivada) encapsulado dentro de `PIController`, no como variable global nueva | Reutiliza automáticamente los mismos puntos donde ya se llama `pi.reset()` (incluido el fix de la Sesión 010), evitando reintroducir un bug análogo al del contador de pulsos |
+| No modificar el comportamiento de la pantalla KP/KI existente | Está validado en campo desde v3.0; unificar criterios con KD sería un cambio no solicitado, se deja como posible plan futuro aparte |
+| Propuesto como v4.0 (salto mayor), no v3.5 | Pasar de PI a PID es un cambio de la ley de control, coherente con cómo se usaron los saltos mayores anteriores (v1→v2→v3) para cambios estructurales |
+
+### Pendientes
+
+- [ ] Aprobación del usuario sobre `plan-mejoras-v4.md`, en particular los 5 puntos de la sección "Decisiones a confirmar" (retraso de la pulsación simple, `DOUBLE_PRESS_MS`, `KD_MAX` provisional, alcance v4.0 vs v3.5, no tocar KP/KI)
+- [ ] Una vez aprobado: implementar cambios de hardware (pot KD en A3) y firmware (`PIController`, `control-caudal.ino`, `config.h`)
+- [ ] Compilar y correr `test/unit/test_pi_controller.cpp` en una máquina con `g++` (pendiente también desde Sesión 011)
+- [ ] Cargar v3.4 al Arduino y verificar el fix de pico de PV (pendiente desde Sesión 010, no bloquea el plan v4.0 pero sigue abierto)
+
+---
+
+## Sesión 013 — Decisiones del plan v4.0 confirmadas
+
+- **Fecha:** 09/07/2026
+- **Estado:** Completada (decisiones de diseño). Construcción sigue pendiente de confirmación de arranque.
+
+### Objetivo
+Cerrar los puntos abiertos de `plan-mejoras-v4.md`: confirmar el pin del potenciómetro KD y resolver las 5 decisiones de diseño planteadas en la Sesión 012.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `sesiones/plan-mejoras-v4.md` | Pin A3 confirmado; sección "Decisiones a confirmar" reemplazada por "Decisiones confirmadas"; §3 (máquina de estados) y §4 (controlador) rediseñadas para reflejar que la pantalla KP/KI también queda en vivo; criterios de aceptación actualizados |
+
+### Decisiones confirmadas
+
+1. **Pin del potenciómetro KD: A3** — verificado libre (`hardware/bom/bill-of-materials.md` ya lo marcaba como "Libre"; único analógico disponible además de A0-A2, ya que A4/A5 los usa el bus I2C del LCD).
+2. Retraso de ~400 ms para detectar doble pulsación: **aceptado**.
+3. `DOUBLE_PRESS_MS = 400`.
+4. `KD_MAX` inicial: **2.0** (rango 0.0–2.0).
+5. Numeración: **v4.0** (salto mayor).
+6. **Unificar también la pantalla KP/KI a modo "en vivo"** (no solo KD, que era la propuesta original de la Sesión 012) — decisión del usuario que amplía el alcance del plan.
+
+### Impacto de la decisión #6 (la más significativa)
+
+Al pedir que KP/KI también quede en vivo, cambia el comportamiento de la pantalla 4 respecto a v3.0–v3.4 (ya no congela el PWM ni aplica ganancias solo al salir). Esto tuvo dos consecuencias de diseño que se documentaron en el plan:
+
+- El reset del integrador al salir de pantalla 4 (`pi.reset()` tras `pi.setGains()`, existente desde v3.0) se retira — las ganancias se aplican de forma continua cada ciclo sin resetear nada, un patrón reconocido en control ("bumpless parameter change").
+- El fix de la Sesión 010 (limpiar `pulsos` al entrar/salir de pantalla 4) se vuelve innecesario: esa ventana "congelada" que causaba el bug deja de existir si pantalla 4 corre el cálculo de control en cada ciclo igual que las demás pantallas. Se documentó como redundante (no incorrecto) para retirarlo durante la construcción de v4.0.
+
+### Pendientes
+
+- [x] Confirmar inicio de la construcción de v4.0 (código) ← completado en Sesión 014
+- [ ] Compilar y correr `test/unit/test_pi_controller.cpp` en una máquina con `g++` (pendiente desde Sesión 011)
+- [x] Cargar v3.4 al Arduino y verificar el fix de pico de PV — superado: se construyó v4.0 directamente sobre v3.4, ese fix quedó reemplazado por el diseño "en vivo" (ver Sesión 014)
+
+---
+
+## Sesión 014 — Construcción de v4.0: controlador PID + potenciómetro KD
+
+- **Fecha:** 09/07/2026
+- **Estado:** Completada (código escrito y revisado manualmente). Pendiente: compilar, cargar al Arduino y probar en campo.
+
+### Objetivo
+Construir el firmware v4.0 según lo aprobado en `plan-mejoras-v4.md`
+(Sesiones 012–013): controlador PID con ganancia derivativa, pantalla
+de ajuste KD en vivo accesible por doble pulsación + confirmación, y
+la pantalla KP/KI existente convertida también a modo en vivo.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.0/*` | Snapshot congelado de v4.0 (control-caudal.ino, config.h, PIController.{h,cpp}, VERSION.md) |
+| `ArduinoIDEcontrol-caudal/v4.0/control-caudal/*` | Copia plana v4.0 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/PIController.h` / `.cpp` | Agregado `_kd`, `_pv_prev`, `setKd()`; `compute()` con término D sobre la medición filtrada; anti-windup descuenta `d_term`; `reset()` limpia `_pv_prev`; comentarios actualizados a PID |
+| `src/firmware/config.h` | `PIN_POT_KD` (A3), `KD`/`KD_MIN`/`KD_MAX`, `DOUBLE_PRESS_MS`, `CONFIRM_KD_MS`; cabecera actualizada a v4.0 con changelog |
+| `src/firmware/control-caudal.ino` | `leer_kd()`; `verificar_boton()` reescrita con detección de doble pulsación y pantallas 4/5/6 "cualquier pulsación sale/confirma"; `loop_control()` unificado (sin rama congelada), pantallas 4 y 6 en vivo con lectura+aplicación continua de ganancias; `loop_serial()` con campo `KD:`; mensaje de arranque del LCD corregido a "v4.0" (decía "v3.2" desde hacía varias versiones) |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con `src/firmware` (regla dual-source) |
+| `test/unit/test_pi_controller.cpp` | 5 tests nuevos (10–14): KD=0 por defecto, derivada sobre medición (sin "derivative kick"), amortiguamiento ante PV en ascenso rápido, `setKd()` sin resetear integral, `reset()` limpia `_pv_prev` |
+| `hardware/schematics/wiring-diagram.md` | Pot KD en A3: diagrama, tabla de pines, sección de potenciómetros, tabla de alimentación, recomendaciones |
+| `hardware/bom/bill-of-materials.md` | Componente nuevo (pot KD, R4), pines actualizados a v4.0, costo estimado actualizado |
+| `docs/technical-documentation.md` | Diagrama de bloques actualizado: rama KD, controlador "PID Discreto", navegación LCD manual con pantallas 0-6 (reemplaza la descripción obsoleta del ciclo automático de 3 mensajes) |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| `_pv_prev` encapsulado en `PIController`, no variable global en el `.ino` | `reset()` ya se llama donde hace falta (cambio de SP, entrada a FASE_CONTROL); evita reintroducir un bug análogo al de la Sesión 010 |
+| `setKd()`/`setGains()` no resetean nada, se llaman cada ciclo en pantallas 4/6 | Necesario para el ajuste en vivo — resetear en cada lectura del pot rompería la observación del régimen establecido |
+| Se retiró el fix de pulsos de la Sesión 010 | Quedó sin objeto: pantalla 4 ya no congela el cálculo de control, así que no hay ventana donde los pulsos se acumulen sin consumirse |
+| Gesto "cualquier pulsación" (sin distinguir corta/larga) en pantallas 4, 5 y 6 | Simplifica la lógica — esas pantallas solo necesitan una acción de salida/confirmación, no navegación entre múltiples opciones |
+| Mensajes LCD de pantallas 4 y 6 muestran ganancia + PV/PWM, no SP/E | Limitación de 16×2: prioriza mostrar lo necesario para "ver cómo se comporta el circuito" (el objetivo del pedido original); SP/E siguen disponibles en pantalla 0 y por serial |
+
+### Problemas encontrados
+
+| Problema | Solución |
+|----------|----------|
+| Sin compilador de C++ disponible en este entorno (`g++`, `gcc`, `cl`, `clang++` — ninguno en PATH) | Mismo problema que en la Sesión 011. Se verificó a mano, con aritmética exacta, tanto el firmware (revisión línea por línea) como los 14 tests unitarios. Ver `src/versions/v4.0/VERSION.md`, sección "Verificación realizada" |
+| Mensaje de arranque del LCD decía "v3.2 Iniciando" desde hacía varias versiones (v3.3/v3.4 nunca lo habían actualizado) | Corregido a "v4.0 Iniciando" de paso, al tocar `setup()` |
+
+### Pendientes
+
+- [ ] Cablear el potenciómetro KD en A3 sobre el prototipo físico
+- [ ] Compilar con `arduino-cli`/Arduino IDE y cargar v4.0 al Arduino
+- [ ] Compilar y correr `test/unit/test_pi_controller.cpp` (14 tests) en una máquina con `g++`
+- [ ] Verificar en el LCD: pulsación larga → pantalla 4 en vivo; doble pulsación → confirmar → pantalla 6 en vivo
+- [ ] Confirmar que con KD=0 el comportamiento es idéntico al PI de v3.4 (regresión)
+- [ ] Sintonizar KD en campo (ver `docs/nota-tecnica-ganancia-derivativa.md`, sección 5) y registrar valores óptimos
+- [ ] Pendientes heredados de v3.3 (verificar PV ~0.7 L/min, resintonizar KP/KI) — siguen abiertos

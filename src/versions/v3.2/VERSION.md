@@ -2,6 +2,13 @@
 
 ## Estado: lista para cargar
 
+> **Nota de corrección (Sesión 011, Julio 2026):** `config.h` de este
+> snapshot tenía por error `PULSOS_POR_LITRO=41689.0` y `SP_MAX=0.8`
+> (los valores calibrados de v3.3). v3.2 no introdujo ninguna
+> calibración — se corrigió a los valores de v3.1 (`5880.0` / `6.0`)
+> para que el snapshot represente fielmente lo que corrió como v3.2.
+> Detalle en `sesiones/sesiones.md`, Sesión 011.
+
 ## Cambios respecto a v3.1
 
 ### Navegacion LCD manual con pulsador

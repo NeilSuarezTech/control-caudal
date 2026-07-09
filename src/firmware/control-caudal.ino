@@ -30,13 +30,20 @@ float error             = 0.0;
 int   pwm_out           = 0;
 float kp_nuevo          = KP;
 float ki_nuevo          = KI;
+float kd_nuevo          = KD;
 
 // ---- Contador de litros -----------------------------------------
 float litros_total = 0.0;
 
 // ---- Navegacion de pantallas ------------------------------------
-// 0: Principal | 1: Pot | 2: Potencia | 3: Litros | 4: Ajuste KP/KI
+// 0: Principal | 1: Pot | 2: Potencia | 3: Litros
+// 4: Ajuste KP/KI (en vivo) | 5: Confirmar KD | 6: Ajuste KD (en vivo)
 int lcd_pantalla = 0;
+
+// ---- Doble pulsacion (pantallas 0-3 -> pantalla 5) ---------------
+bool          esperando_doble  = false;
+unsigned long ultimo_click_t   = 0;
+unsigned long confirm_kd_timer = 0;
 
 // ---- Variables del diagnostico ----------------------------------
 bool          diag_pump_on      = false;
@@ -66,6 +73,7 @@ void contar_pulso() { pulsos++; }
 float leer_setpoint() { return (analogRead(PIN_POT)    / 1023.0f) * SP_MAX; }
 float leer_kp()       { return KP_MIN + (analogRead(PIN_POT_KP) / 1023.0f) * (KP_MAX - KP_MIN); }
 float leer_ki()       { return KI_MIN + (analogRead(PIN_POT_KI) / 1023.0f) * (KI_MAX - KI_MIN); }
+float leer_kd()       { return KD_MIN + (analogRead(PIN_POT_KD) / 1023.0f) * (KD_MAX - KD_MIN); }
 
 float calcular_caudal() {
     noInterrupts();
@@ -77,13 +85,36 @@ float calcular_caudal() {
 // ================================================================
 // PULSADOR
 // Fases no-CONTROL: accion en flanco de bajada (igual que v3.1)
-// FASE_CONTROL:     accion en flanco de subida segun duracion
-//   < LONG_PRESS_MS -> pulsacion corta -> avanzar pantalla
-//   >= LONG_PRESS_MS -> pulsacion larga -> ir a ajuste KP/KI
+// FASE_CONTROL:     accion en flanco de subida, depende de la
+//                    pantalla activa y de la duracion del toque:
+//
+//   Pantallas 0-3 (normal):
+//     pulsacion larga (>=LONG_PRESS_MS)      -> pantalla 4 (ajuste KP/KI, en vivo)
+//     doble pulsacion corta (<DOUBLE_PRESS_MS entre toques) -> pantalla 5 (confirmar KD)
+//     pulsacion corta simple (sin segundo toque a tiempo)   -> avanza de pantalla
+//     Nota: una pulsacion corta simple se resuelve recien cuando
+//     pasa la ventana DOUBLE_PRESS_MS sin un segundo toque (ver el
+//     bloque al inicio de esta funcion), para poder distinguirla de
+//     un doble click. Esto introduce un retraso de hasta
+//     DOUBLE_PRESS_MS al avanzar de pantalla con un solo toque.
+//   Pantalla 4 (ajuste KP/KI, en vivo):  cualquier pulsacion -> vuelve a pantalla 0
+//   Pantalla 5 (confirmar KD):           cualquier pulsacion -> pantalla 6
+//   Pantalla 6 (ajuste KD, en vivo):     cualquier pulsacion -> vuelve a pantalla 0
 // ================================================================
 void verificar_boton() {
     bool est = digitalRead(PIN_BOTON);
     unsigned long ahora = millis();
+
+    // Resolver una pulsacion corta simple pendiente: si paso la ventana
+    // de doble pulsacion sin un segundo toque, ya no puede ser un doble
+    // click, asi que recien ahora se ejecuta la accion de avanzar pantalla.
+    if (esperando_doble && (ahora - ultimo_click_t) > DOUBLE_PRESS_MS) {
+        esperando_doble = false;
+        if (estado == FASE_CONTROL && lcd_pantalla < 4) {
+            lcd_pantalla = (lcd_pantalla + 1) % 4;
+            lcd.clear();
+        }
+    }
 
     // Flanco de bajada
     if (est == LOW && boton_prev == HIGH && (ahora - boton_t) > DEBOUNCE_MS) {
@@ -134,26 +165,43 @@ void verificar_boton() {
         boton_held = false;
         if (estado == FASE_CONTROL) {
             unsigned long dur = ahora - boton_press_t;
-            if (dur >= LONG_PRESS_MS) {
-                // Pulsacion larga: ir a pantalla de ajuste KP/KI
-                kp_nuevo     = leer_kp();
-                ki_nuevo     = leer_ki();
-                lcd_pantalla = 4;
+
+            if (lcd_pantalla == 4) {
+                // Cualquier pulsacion sale del ajuste KP/KI. Las ganancias
+                // ya quedaron aplicadas en vivo (ver loop_control()), no
+                // hace falta aplicar ni resetear nada aca.
+                lcd_pantalla = 0;
                 lcd.clear();
+
+            } else if (lcd_pantalla == 5) {
+                // Cualquier pulsacion confirma: entra al ajuste KD
+                lcd_pantalla = 6;
+                lcd.clear();
+
+            } else if (lcd_pantalla == 6) {
+                // Cualquier pulsacion sale del ajuste KD (ya aplicado en vivo)
+                lcd_pantalla = 0;
+                lcd.clear();
+
+            } else if (dur >= LONG_PRESS_MS) {
+                // Pulsacion larga desde pantallas 0-3: ir a ajuste KP/KI
+                esperando_doble = false;   // cancela un click pendiente, si lo habia
+                lcd_pantalla    = 4;
+                lcd.clear();
+
+            } else if (esperando_doble && (ahora - ultimo_click_t) <= DOUBLE_PRESS_MS) {
+                // Segundo toque corto a tiempo: doble pulsacion detectada
+                esperando_doble  = false;
+                lcd_pantalla     = 5;
+                confirm_kd_timer = ahora;
+                lcd.clear();
+
             } else {
-                if (lcd_pantalla == 4) {
-                    // Salir del ajuste: aplicar ganancias y volver a pantalla 0
-                    pi.setGains(kp_nuevo, ki_nuevo);
-                    pi.reset();
-                    caudal            = 0.0;
-                    setpoint_anterior = -1.0;
-                    lcd_pantalla      = 0;
-                    lcd.clear();
-                } else {
-                    // Avanzar a la siguiente pantalla
-                    lcd_pantalla = (lcd_pantalla + 1) % 4;
-                    lcd.clear();
-                }
+                // Primer toque corto: esperar a ver si llega un segundo
+                // (se resuelve como pulsacion simple al inicio de esta
+                // funcion si pasa la ventana sin un segundo toque)
+                esperando_doble = true;
+                ultimo_click_t  = ahora;
             }
         }
     }
@@ -262,81 +310,119 @@ void loop_espera() {
 
 // ================================================================
 // FASE_CONTROL
+// v4.0: todas las pantallas (0-6) ejecutan el mismo calculo de
+// control cada ciclo TS (sin ventana congelada); lo unico que
+// cambia por pantalla es que ganancia adicional se lee/aplica y
+// que se dibuja en el LCD.
 // ================================================================
 void loop_control() {
     unsigned long ahora = millis();
-    unsigned long dt    = ahora - tiempo_anterior;
 
+    // Pantalla 5 (confirmar KD): timeout independiente del ciclo TS,
+    // igual criterio que FASE_CONFIRMAR en la secuencia de arranque.
+    if (lcd_pantalla == 5 && (ahora - confirm_kd_timer >= CONFIRM_KD_MS)) {
+        lcd_pantalla = 0;
+        lcd.clear();
+    }
+
+    unsigned long dt = ahora - tiempo_anterior;
     setpoint = leer_setpoint();
 
     if (dt >= (unsigned long)(TS * 1000)) {
 
+        if (fabs(setpoint - setpoint_anterior) > 0.05f) {
+            pi.reset();
+            setpoint_anterior = setpoint;
+        }
+
         if (lcd_pantalla == 4) {
             kp_nuevo = leer_kp();
             ki_nuevo = leer_ki();
-            lcd.setCursor(0, 0);
-            lcd.print("[SET] KP:"); lcd.print(kp_nuevo, 2); lcd.print("  ");
-            lcd.setCursor(0, 1);
-            lcd.print("      KI:"); lcd.print(ki_nuevo, 2); lcd.print("  ");
+            pi.setGains(kp_nuevo, ki_nuevo);
+        } else if (lcd_pantalla == 6) {
+            kd_nuevo = leer_kd();
+            pi.setKd(kd_nuevo);
+        }
 
+        caudal_raw = calcular_caudal();
+        caudal = ALPHA_FILTRO * caudal_raw + (1.0f - ALPHA_FILTRO) * caudal;
+        litros_total += caudal * (TS / 60.0f);
+
+        error         = setpoint - caudal;
+        float pid_out = pi.compute(setpoint, caudal);
+
+        if (pid_out <= 0.0f) {
+            pwm_out = 0;
         } else {
-            caudal_raw = calcular_caudal();
-            caudal = ALPHA_FILTRO * caudal_raw + (1.0f - ALPHA_FILTRO) * caudal;
-            litros_total += caudal * (TS / 60.0f);
+            pwm_out = PWM_ARRANQUE
+                      + (int)((pid_out / SP_MAX) * (float)(PWM_MAX - PWM_ARRANQUE));
+        }
+        analogWrite(PIN_PWM, pwm_out);
 
-            if (fabs(setpoint - setpoint_anterior) > 0.05f) {
-                pi.reset();
-                setpoint_anterior = setpoint;
+        switch (lcd_pantalla) {
+            case 0:
+                lcd.setCursor(0, 0);
+                lcd.print("SP:"); lcd.print(setpoint, 1);
+                lcd.print(" PV:"); lcd.print(caudal, 1); lcd.print("      ");
+                lcd.setCursor(0, 1);
+                lcd.print("E:"); lcd.print(error, 1);
+                lcd.print(" PWM:"); lcd.print(pwm_out); lcd.print("   ");
+                break;
+
+            case 1: {
+                int   adc  = analogRead(PIN_POT);
+                float volt = (adc / 1023.0f) * 5.0f;
+                lcd.setCursor(0, 0);
+                lcd.print("ADC:"); lcd.print(adc);
+                lcd.print(" "); lcd.print(volt, 1); lcd.print("V   ");
+                lcd.setCursor(0, 1);
+                lcd.print("SP:"); lcd.print(setpoint, 1); lcd.print(" L/min   ");
+                break;
             }
 
-            error        = setpoint - caudal;
-            float pi_out = pi.compute(setpoint, caudal);
-
-            if (pi_out <= 0.0f) {
-                pwm_out = 0;
-            } else {
-                pwm_out = PWM_ARRANQUE
-                          + (int)((pi_out / SP_MAX) * (float)(PWM_MAX - PWM_ARRANQUE));
+            case 2: {
+                float pct = (pwm_out * 100.0f) / 255.0f;
+                lcd.setCursor(0, 0);
+                lcd.print("PWM: "); lcd.print(pwm_out); lcd.print("/255 ");
+                lcd.setCursor(0, 1);
+                lcd.print(pct, 1); lcd.print("%         ");
+                break;
             }
-            analogWrite(PIN_PWM, pwm_out);
 
-            switch (lcd_pantalla) {
-                case 0:
-                    lcd.setCursor(0, 0);
-                    lcd.print("SP:"); lcd.print(setpoint, 1);
-                    lcd.print(" PV:"); lcd.print(caudal, 1); lcd.print("      ");
-                    lcd.setCursor(0, 1);
-                    lcd.print("E:"); lcd.print(error, 1);
-                    lcd.print(" PWM:"); lcd.print(pwm_out); lcd.print("   ");
-                    break;
+            case 3:
+                lcd.setCursor(0, 0);
+                lcd.print("TOTAL LITROS:   ");
+                lcd.setCursor(0, 1);
+                lcd.print(litros_total, 2); lcd.print(" L        ");
+                break;
 
-                case 1: {
-                    int   adc  = analogRead(PIN_POT);
-                    float volt = (adc / 1023.0f) * 5.0f;
-                    lcd.setCursor(0, 0);
-                    lcd.print("ADC:"); lcd.print(adc);
-                    lcd.print(" "); lcd.print(volt, 1); lcd.print("V   ");
-                    lcd.setCursor(0, 1);
-                    lcd.print("SP:"); lcd.print(setpoint, 1); lcd.print(" L/min   ");
-                    break;
-                }
+            case 4:
+                // Ajuste KP/KI en vivo: ganancia + respuesta (PV/PWM)
+                lcd.setCursor(0, 0);
+                lcd.print("KP:"); lcd.print(kp_nuevo, 2);
+                lcd.print(" KI:"); lcd.print(ki_nuevo, 2); lcd.print("  ");
+                lcd.setCursor(0, 1);
+                lcd.print("PV:"); lcd.print(caudal, 2);
+                lcd.print("   PWM:"); lcd.print(pwm_out); lcd.print("  ");
+                break;
 
-                case 2: {
-                    float pct = (pwm_out * 100.0f) / 255.0f;
-                    lcd.setCursor(0, 0);
-                    lcd.print("PWM: "); lcd.print(pwm_out); lcd.print("/255 ");
-                    lcd.setCursor(0, 1);
-                    lcd.print(pct, 1); lcd.print("%         ");
-                    break;
-                }
+            case 5:
+                // Confirmar ajuste KD (el control sigue de fondo)
+                lcd.setCursor(0, 0);
+                lcd.print("Activar ajuste  ");
+                lcd.setCursor(0, 1);
+                lcd.print("KD? [Pulsar=Si] ");
+                break;
 
-                case 3:
-                    lcd.setCursor(0, 0);
-                    lcd.print("TOTAL LITROS:   ");
-                    lcd.setCursor(0, 1);
-                    lcd.print(litros_total, 2); lcd.print(" L        ");
-                    break;
-            }
+            case 6:
+                // Ajuste KD en vivo: ganancia + respuesta (PV/E/PWM)
+                lcd.setCursor(0, 0);
+                lcd.print("KD:"); lcd.print(kd_nuevo, 2);
+                lcd.print(" PV:"); lcd.print(caudal, 2); lcd.print("  ");
+                lcd.setCursor(0, 1);
+                lcd.print("E:"); lcd.print(error, 2);
+                lcd.print("   PWM:"); lcd.print(pwm_out); lcd.print("  ");
+                break;
         }
 
         tiempo_anterior = ahora;
@@ -358,6 +444,7 @@ void loop_serial() {
         Serial.print(",PWM:");  Serial.print(pwm_out);
         Serial.print(",KP:");   Serial.print(kp_nuevo,   2);
         Serial.print(",KI:");   Serial.print(ki_nuevo,   2);
+        Serial.print(",KD:");   Serial.print(kd_nuevo,   2);
         Serial.print(",BTN:");  Serial.print(digitalRead(PIN_BOTON));
         Serial.print(",PAN:");  Serial.print(lcd_pantalla);
         Serial.print(",LT:");   Serial.println(litros_total, 2);
@@ -383,7 +470,7 @@ void setup() {
     lcd.init();
     lcd.backlight();
     lcd.setCursor(0, 0); lcd.print("Control Caudal");
-    lcd.setCursor(0, 1); lcd.print("v3.2 Iniciando");
+    lcd.setCursor(0, 1); lcd.print("v4.0 Iniciando");
     delay(1500);
     lcd.clear();
 

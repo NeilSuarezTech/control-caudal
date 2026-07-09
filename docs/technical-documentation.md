@@ -238,30 +238,40 @@ Basado en la respuesta al escalón (modelo FOPDT):
 
 ### 5.1 Diagrama de bloques funcional
 
+> Actualizado en v4.0: el controlador pasa de PI a PID (agrega KD) y
+> la navegación del LCD es manual con el pulsador (pantallas 0–6),
+> no un ciclo automático de mensajes. Ver `docs/nota-tecnica-ganancia-derivativa.md`
+> y `sesiones/plan-mejoras-v4.md` para el detalle completo.
+
 ```
-                ┌──────────────────────────────────────────────────────┐
-                │                   ARDUINO UNO                       │
-                │                                                      │
-SetPoint ──────▶│  ADC (Pot) ──▶ SP ──┐                               │
-(Potenciómetro) │                      ▼                               │
-                │               ┌──────────────┐                       │
-                │               │  Controlador │                       │
-                │               │  PI Discreto │───▶ PWM ──▶ Bomba DC ─┼──▶ Flujo
-                │               └──────┬───────┘                       │
-                │                      ▲                               │
-                │                      │                               │
-                │               ┌──────┴───────┐                       │
-                │               │    Cálculo    │                       │
-                │               │   Caudal     │                       │
-                │   Interrupción│  (Q = F/98)  │                       │
-Sensor ────────▶│  ◀───────────┴──────────────┘                       │
-(GFS401)        │                                                      │
-                │         LCD 16×2 — ciclo de 3 mensajes (10 s)        │
-                │  [0-6s]  SP:x.x PV:x.x  /  E:x.x PWM:xxx           │
-                │  [6-8s]  ADC:xxx x.xV   /  SP:x.x L/min             │
-                │  [8-10s] PWM:xxx/255    /  xx.x%                     │
-                └──────────────────────────────────────────────────────┘
+                ┌────────────────────────────────────────────────────────┐
+                │                    ARDUINO UNO                         │
+                │                                                        │
+SetPoint ──────▶│  ADC (Pot A0) ──▶ SP ──┐                               │
+(Potenciómetro) │                        ▼                               │
+                │                 ┌──────────────┐                       │
+     KP (A1) ──▶│                 │  Controlador │                       │
+     KI (A2) ──▶│                 │  PID Discreto│───▶ PWM ──▶ Bomba DC ─┼──▶ Flujo
+     KD (A3) ──▶│                 │  P + I + D   │                       │
+                │                 └──────┬───────┘                       │
+                │                        ▲                               │
+                │                        │ caudal (filtrado, EMA)        │
+                │                 ┌──────┴───────┐                       │
+                │                 │    Cálculo    │                      │
+                │                 │   Caudal     │                       │
+                │   Interrupción  │ (Q=F/PULSOS_POR_LITRO) │              │
+Sensor ────────▶│  ◀──────────────┴──────────────┘                       │
+(GFS401)        │                                                        │
+                │  LCD 16×2 — navegación manual con pulsador:            │
+                │  0 Principal | 1 Pot | 2 Potencia | 3 Litros           │
+                │  4 Ajuste KP/KI (en vivo, pulsacion larga)             │
+                │  5 Confirmar KD (doble pulsacion) | 6 Ajuste KD (vivo) │
+                └────────────────────────────────────────────────────────┘
 ```
+
+El término derivativo se calcula sobre el caudal ya filtrado (EMA,
+`ALPHA_FILTRO`), no sobre el conteo crudo de pulsos ni sobre el error
+— ver la nota técnica de ganancia derivativa para el porqué.
 
 ### 5.2 Componentes del sistema
 

@@ -11,10 +11,11 @@
 //   . Pantalla 3: contador de litros totales
 //   . Pantalla 4: ajuste KP/KI (acceso por pulsacion larga)
 //
-// Calibracion empirica (Junio 2026):
-//   . PULSOS_POR_LITRO calibrado con medicion real:
-//     contador=7.09 L / fisico=1.0 L -> K = 5880 x 7.09 = 41689
-//   . SP_MAX reducido a 0.8 L/min (capacidad real de la bomba ~0.71 L/min)
+// Nota (Sesion 011, Julio 2026): PULSOS_POR_LITRO y SP_MAX restaurados
+// a los valores de v3.1 (5880.0 / 6.0). Este snapshot se creo original-
+// mente con los valores calibrados de v3.3 por error de copia; v3.2 no
+// introdujo ninguna calibracion (ver VERSION.md). La calibracion real
+// sigue documentada unicamente en v3.3.
 // ============================================================
 
 // ---------- PINES DE CONEXION ----------
@@ -29,8 +30,7 @@
 #define PIN_POT_KI       A2   // Potenciometro ganancia integral
 
 // ---------- SENSOR GFS401 ----------
-// Calibrado empiricamente: 5880 x (7.09 L sensor / 1.0 L fisico)
-#define PULSOS_POR_LITRO  41689.0
+#define PULSOS_POR_LITRO  5880.0
 
 // ---------- CONTROLADOR PI ----------
 #define KP                2.0
@@ -79,8 +79,7 @@
 //   4 - Ajuste    : KP/KI en tiempo real (acceso por pulsacion larga)
 
 // ---------- POTENCIOMETRO (SetPoint) ----------
-// Reducido a capacidad real de la bomba (medida: 0.71 L/min max)
-#define SP_MAX            0.8
+#define SP_MAX            6.0
 
 // ---------- PUERTO SERIE ----------
 #define SERIAL_BAUD       9600
