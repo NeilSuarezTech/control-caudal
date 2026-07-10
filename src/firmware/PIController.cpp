@@ -4,7 +4,7 @@
 // Constructor: Guarda todos los parámetros y pone el
 // controlador en cero (sin error acumulado, sin salida previa)
 // KD arranca en 0 — el controlador se comporta como PI puro
-// hasta que algo llame a setKd() (pantalla de ajuste KD)
+// hasta que algo llame a setKd()
 // ============================================================
 PIController::PIController(float kp, float ki, float ts,
                            float out_min, float out_max)
@@ -29,9 +29,9 @@ void PIController::reset() {
 // ============================================================
 // setGains: Permite cambiar KP y KI en pleno funcionamiento
 // Útil para hacer ajustes finos sin reprogramar. No resetea el
-// integral: en v4.0 se llama en cada ciclo mientras el usuario
-// gira los potenciometros KP/KI (pantalla en vivo), y resetear
-// en cada lectura impediria ver el comportamiento en regimen.
+// integral: se llama cada ciclo mientras el usuario gira los
+// potenciometros (ajuste en vivo), y resetear en cada lectura
+// impediria ver el comportamiento en regimen.
 // ============================================================
 void PIController::setGains(float kp, float ki) {
     _kp = kp;
@@ -41,8 +41,7 @@ void PIController::setGains(float kp, float ki) {
 // ============================================================
 // setKd: Permite cambiar KD en pleno funcionamiento, igual que
 // setGains() pero para la ganancia derivativa. Tampoco resetea
-// nada, por la misma razon: se llama cada ciclo en la pantalla
-// de ajuste KD para poder observar el efecto en vivo.
+// nada, por la misma razon.
 // ============================================================
 void PIController::setKd(float kd) {
     _kd = kd;
@@ -74,17 +73,12 @@ void PIController::setKd(float kd) {
 // ============================================================
 float PIController::compute(float setpoint, float measurement) {
     // Paso 1: ¿Cuánto falta o cuánto sobra?
-    // Si setpoint = 0.6 y measurement = 0.4, error = +0.2 (falta caudal)
-    // Si setpoint = 0.6 y measurement = 0.8, error = -0.2 (sobra caudal)
     float error = setpoint - measurement;
 
     // Paso 2: Acumulamos el error en el tiempo
-    // Cuanto más tiempo pase con error, más crece este acumulador
     _integral += _ki * _ts * error;
 
     // Paso 3: Termino derivativo, sobre la medicion (no el error)
-    // Si measurement sube rapido, d_term se vuelve negativo y frena
-    // la salida antes de que el error termine de cerrarse.
     float d_term = -_kd * (measurement - _pv_prev) / _ts;
     _pv_prev = measurement;
 
@@ -92,14 +86,9 @@ float PIController::compute(float setpoint, float measurement) {
     float out = _kp * error + _integral + d_term;
 
     // Paso 5: Nos aseguramos de que la salida esté entre los limites
-    // Si el cálculo diera mas que out_max, lo dejamos en out_max
-    // Si el cálculo diera menos que out_min, lo dejamos en out_min
     out = clamp(out, _out_min, _out_max);
 
-    // Paso 6: Anti-Windup
-    // Ajustamos el integral para que no pueda crecer más allá
-    // de lo que la bomba puede responder, descontando tambien
-    // lo que ya aporta el termino derivativo en este ciclo
+    // Paso 6: Anti-Windup, descontando tambien el termino derivativo
     _integral = clamp(_integral, _out_min - _kp * error - d_term,
                       _out_max - _kp * error - d_term);
 

@@ -22,6 +22,17 @@
 | [Sesión 012](#sesión-012) | 09/07/2026 | Investigación de ganancia derivativa (Kd) + plan v4.0 (PID con pot KD y ajuste en vivo) |
 | [Sesión 013](#sesión-013) | 09/07/2026 | Decisiones del plan v4.0 confirmadas: pin A3, timings, KD_MAX, y KP/KI también en vivo |
 | [Sesión 014](#sesión-014) | 09/07/2026 | Construcción de v4.0: controlador PID, pot KD (A3), doble pulsación, pantallas 4/5/6 en vivo |
+| [Sesión 015](#sesión-015) | 10/07/2026 | v4.1: confirmación también para el ajuste KP/KI (5s + pantalla 7) |
+| [Sesión 016](#sesión-016) | 10/07/2026 | v4.2: LONG_PRESS_MS bajado de 5s a 2s |
+| [Sesión 017](#sesión-017) | 10/07/2026 | Sketch de diagnóstico aislado para el sensor GFS401 (no lee) |
+| [Sesión 018](#sesión-018) | 10/07/2026 | Rollback: se eliminan v4.1 y v4.2 (corruptos al cargar en Arduino IDE), queda v4.0 activo |
+| [Sesión 019](#sesión-019) | 10/07/2026 | v4.1 (nueva): pantalla de diagnóstico para pot KD (A3) y pulsos del sensor con bomba activa |
+| [Sesión 020](#sesión-020) | 10/07/2026 | v4.2: pantalla principal con SP/PV/E/Litros, pantalla nueva de solo lectura para KP/KI/KD/E |
+| [Sesión 021](#sesión-021) | 10/07/2026 | Plan v4.3: pantalla única de Setup para KP/KI/KD (decisiones confirmadas) |
+| [Sesión 022](#sesión-022) | 10/07/2026 | v4.3: construcción de la pantalla única de Setup, se elimina el sistema de doble pulsación |
+| [Sesión 023](#sesión-023) | 10/07/2026 | v4.4: diagnóstico de campo (PWM al máximo, PV sin moverse) — debounce en el ISR del sensor |
+| [Sesión 024](#sesión-024) | 10/07/2026 | Causa raíz confirmada: sensor sin señal (Puls=0 con bomba ON). Rollback v4.1-v4.4, vuelve v4.0 |
+| [Sesión 025](#sesión-025) | 10/07/2026 | v4.1 (nueva, base v3.4): pantallas simplificadas (Principal + Ganancias en vivo), PID, chequeo de A3/sensor en diagnóstico |
 
 ---
 
@@ -1100,3 +1111,593 @@ la pantalla KP/KI existente convertida también a modo en vivo.
 - [ ] Confirmar que con KD=0 el comportamiento es idéntico al PI de v3.4 (regresión)
 - [ ] Sintonizar KD en campo (ver `docs/nota-tecnica-ganancia-derivativa.md`, sección 5) y registrar valores óptimos
 - [ ] Pendientes heredados de v3.3 (verificar PV ~0.7 L/min, resintonizar KP/KI) — siguen abiertos
+
+---
+
+## Sesión 015 — Firmware v4.1: confirmación también para el ajuste KP/KI
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba en prototipo real.
+
+### Objetivo
+Ajustar el gesto de entrada al ajuste KP/KI: el usuario pidió que la
+pulsación larga pase de 3 s a 5 s, y que además pida confirmación
+antes de entrar (igual criterio que ya tenía KD), en vez de entrar
+directo a la pantalla de ajuste.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.1/*` | Snapshot congelado de v4.1 |
+| `ArduinoIDEcontrol-caudal/v4.1/control-caudal/*` | Copia plana v4.1 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | `LONG_PRESS_MS` 3000→5000; `CONFIRM_KPKI_MS` nuevo (10000); cabecera y comentario de pantallas actualizados (pantalla 7 nueva) |
+| `src/firmware/control-caudal.ino` | Variable `confirm_kpki_timer`; `verificar_boton()` enruta la pulsación larga a pantalla 7 (antes iba directo a 4); pantalla 7 confirma hacia 4; `loop_control()` dibuja "Modo manual KP/KI? [Pulsar]" en pantalla 7 y controla su timeout de 10s; splash de arranque a "v4.1 Iniciando" |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con `src/firmware` |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Pantalla 7 nueva para el confirm de KP/KI, en vez de reutilizar la 5 (confirm de KD) | Cada confirmación necesita su propio timer y su propio destino al confirmar (4 vs 6); reutilizar la misma pantalla para dos flujos distintos hubiera complicado la lógica sin necesidad |
+| Mismo patrón "cualquier pulsación confirma/sale" que ya usan las pantallas 4/5/6 | Consistencia de gestos en todo el firmware — el usuario no tiene que aprender una regla distinta por pantalla |
+| No se tocó `PIController` | El cambio es puramente de navegación (cuándo se llega a pantalla 4), no de cómo se aplican las ganancias una vez ahí |
+
+### Pendientes
+
+- [ ] Cargar v4.1 al Arduino y verificar: sostener 5 s → pantalla 7 → confirmar → pantalla 4 en vivo
+- [ ] Verificar que 10 s sin pulsar en pantalla 7 vuelve a pantalla 0
+- [ ] Resto de pendientes heredados de v4.0 (cablear KD en A3, compilar con `arduino-cli`, correr los 14 tests, sintonizar KD en campo) siguen abiertos
+
+---
+
+## Sesión 016 — Firmware v4.2: LONG_PRESS_MS de 5s a 2s
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba en prototipo real.
+
+### Objetivo
+El usuario probó (mentalmente/en la explicación) el criterio de 5 s de
+la Sesión 015 y lo encontró demasiado largo. Se pidió bajarlo a 2 s.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.2/*` | Snapshot congelado de v4.2 |
+| `ArduinoIDEcontrol-caudal/v4.2/control-caudal/*` | Copia plana v4.2 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | `LONG_PRESS_MS` 5000→2000; cabecera actualizada a v4.2 con nota del cambio |
+| `ArduinoIDEcontrol-caudal/control-caudal/config.h` | Sincronizado |
+
+### Pendientes
+
+- [ ] Cargar v4.2 al Arduino y verificar que 2 s de pulsación sostenida activa la pantalla 7 de forma confiable, sin falsos positivos con toques cortos de navegación normal
+- [ ] Resto de pendientes heredados de v4.0/v4.1 (cablear KD en A3, compilar con `arduino-cli`, correr los 14 tests, sintonizar KD en campo) siguen abiertos
+
+---
+
+## Sesión 017 — Sketch de diagnóstico aislado para el sensor GFS401
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (sketch creado). Pendiente de que el usuario lo corra sobre el prototipo real.
+
+### Objetivo
+El usuario reportó que el sensor GFS401 no está generando lecturas.
+Se creó un sketch de diagnóstico que prueba **solo** el sensor
+(pin 2), sin bomba ni L298N de por medio, para aislar si el problema
+está en el sensor/cableado o en otra parte del circuito.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `ArduinoIDEcontrol-caudal/diagnostico/test_sensor/test_sensor.ino` | Cuenta pulsos del GFS401 (pin 2, interrupción RISING). Versión inicial: solo lectura, pensada para girar el rotor a mano |
+
+### Revisión (mismo día): la bomba se agrega al sketch
+
+El usuario no puede mover el rotor del sensor a mano (instalación
+física no lo permite) y pidió que el propio sketch encienda la bomba
+para generar flujo real, mostrando en pantalla los litros por segundo
+y el contador de pulsos reseteado cada 1000 ms.
+
+**Cambios sobre `test_sensor.ino`:**
+- Enciende la bomba con el mismo patrón que `diagnostico.ino` (ciclo
+  5s ON / 5s OFF, PWM fijo 150, pines 7/8/9 igual que el firmware
+  principal).
+- La ventana de conteo de pulsos se resetea cada 1000 ms (antes ya
+  era así internamente vía "Hz"; ahora se expone explícitamente como
+  "Puls:" en el LCD, junto con el estado de la bomba).
+- Pantalla LCD: línea 1 = pulsos de la última ventana + estado bomba
+  (ON/OFF); línea 2 = caudal en **L/s** (litros por segundo, pedido
+  explícito) + PWM aplicado.
+- Serial ampliado con total acumulado, L/min con ambos factores
+  (datasheet 5880 y calibrado 41689), y estado crudo del pin.
+- Comentario de cabecera actualizado con una guía de interpretación:
+  bomba ON sin pulsos → cableado/instalación; pulsos irreales y
+  constantes → ruido EMI del L298N (mismo problema ya documentado en
+  la Sesión 009); bomba OFF con pulsos → confirma ruido eléctrico.
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Agregar el ciclo de bomba directo a `test_sensor.ino` en vez de pedir al usuario que use `diagnostico.ino` | El usuario específicamente no puede generar flujo a mano; un sketch dedicado que combine sensor + bomba pero sin el resto de la máquina de estados es más simple de leer que el `diagnostico.ino` completo (que también reporta pots y botón) |
+| Mostrar L/s en vez de (o además de) L/min en el LCD | Pedido explícito del usuario; con el caudal reducido de este sistema (~0.7 L/min máx.) L/s da una cifra igual de válida para diagnóstico rápido, aunque el serial sigue reportando L/min para comparar con el resto del proyecto |
+| Mantener el ciclo ON/OFF en vez de dejar la bomba siempre encendida | Permite confirmar causalidad: si los pulsos solo aparecen durante la fase ON, el sensor sí está respondiendo al flujo real y no a ruido de fondo constante |
+| No se tocó el firmware principal (`src/firmware/`) | Sigue siendo una herramienta de diagnóstico puntual, no un cambio de comportamiento del sistema |
+
+### Pendientes
+
+- [ ] Cargar `test_sensor.ino` al Arduino y observar unos cuantos ciclos ON/OFF completos
+- [ ] Confirmar si los pulsos aparecen solo durante la fase ON de la bomba (sensor respondiendo) o también en OFF (ruido eléctrico)
+- [ ] Según el resultado, decidir si el problema es de cableado/instalación hidráulica o de ruido EMI del L298N
+- [ ] Una vez resuelto, retomar los pendientes de v4.x (cablear KD, compilar, sintonizar)
+
+---
+
+## Sesión 018 — Rollback: se eliminan v4.1 y v4.2
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada.
+
+### Objetivo
+El usuario reportó que los códigos de v4.1 y v4.2 "están corruptos"
+al cargarlos en el IDE de Arduino, y pidió eliminar las versiones
+posteriores a v4.0, dejando v4.0 intacta y activa.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos eliminados
+
+| Archivo/carpeta | Motivo |
+|---|---|
+| `src/versions/v4.1/` | Corrupta según el usuario al cargar en Arduino IDE |
+| `src/versions/v4.2/` | Ídem |
+| `ArduinoIDEcontrol-caudal/v4.1/` | Ídem |
+| `ArduinoIDEcontrol-caudal/v4.2/` | Ídem |
+
+### Archivos modificados (revertidos a v4.0)
+
+| Archivo | Cambio |
+|---|---|
+| `src/firmware/control-caudal.ino` | Restaurado byte a byte desde `src/versions/v4.0/control-caudal.ino` (se pierden los cambios de v4.1: pantalla 7, y de v4.2: `LONG_PRESS_MS=2000`) |
+| `src/firmware/config.h` | Restaurado byte a byte desde `src/versions/v4.0/config.h` (`LONG_PRESS_MS` vuelve a 3000, sin pantalla 7 ni `CONFIRM_KPKI_MS`) |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con el `src/firmware` restaurado |
+
+`PIController.h`/`.cpp` no se tocaron: nunca cambiaron entre v4.0,
+v4.1 y v4.2 (se verificó con `diff` antes de restaurar), así que no
+hacía falta revertirlos.
+
+### Investigación de la causa
+
+No se pudo confirmar con certeza qué causaba la "corrupción" (este
+entorno no tiene Arduino IDE ni un compilador para reproducirlo), pero
+se encontró un dato relevante: `config.h` tiene caracteres no-ASCII
+(el guion largo "—", Unicode U+2014) en los comentarios de cabecera de
+las secciones "v4.0" y "v4.1". **Este carácter ya estaba presente en
+la propia v4.0** (línea 25, "v4.0 (Julio 2026) — Controlador PID..."),
+así que si fuera la causa del problema, también debería afectar a
+v4.0 — pero el usuario indicó que v4.0 funciona bien. Por esa
+inconsistencia, no se modificó `config.h` para quitar el guion largo;
+queda como hipótesis no confirmada, no como causa establecida.
+
+No se detectaron desbalances de llaves/paréntesis ni otra anomalía de
+sintaxis obvia en la revisión manual de v4.1/v4.2 (no se pudo verificar
+compilando, por la falta de `arduino-cli`/`g++` en este entorno, misma
+limitación de sesiones anteriores).
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Restaurar desde el snapshot `src/versions/v4.0/` en vez de revertir manualmente los cambios de v4.1/v4.2 | Más confiable: copia exacta de un estado que el usuario confirma que funciona, en vez de tratar de deshacer cambios a mano con riesgo de dejar algo a medias |
+| No modificar el guion largo en `config.h` de v4.0 | El usuario pidió dejar "la 4.0 intacta"; además la evidencia no confirma que ese carácter sea la causa real |
+| No se intentó re-crear v4.1/v4.2 corregidas en esta sesión | El usuario no lo pidió — solo pidió eliminar y volver a v4.0. Si se retoma el gesto de confirmación para KP/KI, es un trabajo aparte a planificar de nuevo |
+
+### Pendientes
+
+- [ ] Si vuelve a pasar la "corrupción" al abrir un sketch en Arduino IDE, describir concretamente qué se ve (¿error de compilación? ¿texto ilegible en el editor? ¿el sketch no abre?) para poder diagnosticar con más precisión
+- [ ] Si se quiere retomar el gesto de "confirmar antes de entrar a KP/KI" (lo que era v4.1/v4.2), replantear como un plan nuevo partiendo de v4.0
+- [ ] Pendientes heredados de v4.0 siguen abiertos: cablear KD en A3, compilar con `arduino-cli`/Arduino IDE, correr los 14 tests de `test_pi_controller.cpp`, sintonizar KD en campo
+- [ ] Resolver primero el problema del sensor GFS401 (Sesión 017) antes de retomar la sintonización
+
+---
+
+## Sesión 019 — Firmware v4.1 (nueva): diagnóstico de KD y sensor con bomba activa
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba en prototipo real.
+
+### Objetivo
+Partiendo de la v4.0 limpia (post-rollback de la Sesión 018), construir
+una nueva v4.1 que agregue la capacidad de probar el potenciómetro KD
+(A3) y los pulsos del sensor GFS401 mientras la bomba está funcionando
+— sin depender de que el usuario pueda mover el rotor del sensor a
+mano, y sin necesitar cargar un sketch aparte.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.1/*` | Snapshot congelado de la nueva v4.1 |
+| `ArduinoIDEcontrol-caudal/v4.1/control-caudal/*` | Copia plana v4.1 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | `DIAG_PULSOS_WINDOW_MS` nuevo (1000 ms); cabecera actualizada a v4.1; **revisado a ASCII plano** (se quitó el guion largo Unicode que tenía desde v4.0, como precaución tras el rollback) |
+| `src/firmware/control-caudal.ino` | `loop_diagnostico()` amplía a 4 pantallas: la nueva pantalla 3 muestra el pot KD (A3, ADC+voltaje) y los pulsos del sensor en la última ventana de 1s, junto con el estado de la bomba (que ya ciclaba ON/OFF desde v1.0); nuevas variables `diag_pulsos_timer`/`diag_pulsos_anterior`/`diag_pulsos_seg`; splash a "v4.1 Iniciando" |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con `src/firmware` |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Integrar el diagnóstico de KD/sensor en `FASE_DIAGNOSTICO` del firmware real, en vez de otro sketch aparte | El pedido fue explícitamente "version 4.1" — parte del firmware versionado, no una herramienta descartable como `test_sensor.ino` (Sesión 017) |
+| Calcular pulsos/seg leyendo `pulsos` sin resetearlo (delta contra una copia anterior) | `pulsos` es el contador real que usa el resto del sistema; resetearlo durante el diagnóstico podría interferir si en el futuro se usa antes de `FASE_CONTROL`. El cálculo por diferencia no lo toca |
+| Reutilizar el ciclo ON/OFF de la bomba que ya existía en diagnóstico, en vez de crear uno nuevo | Ya cumplía el propósito (generar flujo real para probar el sensor); no había que duplicar lógica |
+| Revisar `config.h` a ASCII plano | Precaución tras el hallazgo de la Sesión 018 (guion largo Unicode ya presente en v4.0) — no confirmado como causa, pero de bajo costo eliminarlo igual |
+
+### Pendientes
+
+- [ ] Cargar v4.1 al Arduino y confirmar que **abre sin problemas en Arduino IDE** (el motivo original del rollback)
+- [ ] Verificar pantalla 3 de diagnóstico: A3 debe reflejar el pot KD; "Puls" debe subir en la fase ON de la bomba y caer a 0 en la fase OFF
+- [ ] Si "Puls" no cae a 0 en OFF, sospechar ruido EMI del L298N (Sesión 009)
+- [ ] Resto de pendientes heredados de v4.0 (correr los 14 tests de `test_pi_controller.cpp`, sintonizar KD en campo)
+
+---
+
+## Sesión 020 — Firmware v4.2: pantalla principal con litros + pantalla de ganancias
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba en prototipo real.
+
+### Objetivo
+El usuario pidió reorganizar las pantallas normales: que la pantalla
+principal muestre SP, PV, E y litros totales juntos, y que haya una
+pantalla adicional (accesible con la navegación normal) para ver los
+valores actuales de KP, KI, KD y el error, sin tener que entrar a los
+modos de ajuste en vivo.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.2/*` | Snapshot congelado de v4.2 |
+| `ArduinoIDEcontrol-caudal/v4.2/control-caudal/*` | Copia plana v4.2 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | Cabecera actualizada a v4.2; comentario de pantallas 0 y 3 actualizado |
+| `src/firmware/control-caudal.ino` | Pantalla 0: `LT:` (litros) reemplaza a `PWM:` en la segunda línea; Pantalla 3: pasa de mostrar litros a mostrar KP/KI/KD/E (solo lectura); comentario de navegación de pantallas actualizado; splash a "v4.2 Iniciando" |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Reemplazar la pantalla dedicada de litros (antigua pantalla 3) en vez de agregar una pantalla nueva (pasar a 5 pantallas normales) | Litros ya queda visible en la pantalla principal (pantalla 0); mantener una pantalla aparte solo para eso hubiera sido redundante. Se interpretó "otra adicional" como "un tipo de pantalla más", no necesariamente "una posición más en el ciclo" |
+| Mostrar `kp_nuevo`/`ki_nuevo`/`kd_nuevo` en la pantalla de ganancias, no leer los pots de nuevo | Esas variables ya reflejan exactamente lo último aplicado a `PIController` (se actualizan solo dentro de pantallas 4/6); leer los pots otra vez en pantalla 3 mostraría la posición actual del pot, no necesariamente la ganancia realmente aplicada si el usuario no pasó por el modo de ajuste |
+| No tocar pantallas 1, 2, 4, 5, 6 ni los gestos del pulsador | Fuera del pedido; el cambio se limitó a las pantallas 0 y 3 |
+
+### Pendientes
+
+- [ ] Cargar al Arduino y confirmar que pantalla 0 muestra SP/PV/E/LT correctamente
+- [ ] Confirmar que pantalla 3 (Ganancias) coincide con los campos KP/KI/KD del serial
+- [ ] Resto de pendientes heredados (correr los 14 tests, sintonizar KD en campo, verificar diagnóstico de A3/sensor de la Sesión 019)
+
+---
+
+## Sesión 021 — Plan v4.3: pantalla única de Setup para KP/KI/KD
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (plan + decisiones confirmadas). Construcción registrada en la Sesión 022.
+
+### Objetivo
+El usuario probó el sistema de ajuste de v4.0-v4.2 (dos gestos, tres
+pantallas, aplicación en vivo) y no le gustó. Pidió diseñar — sin
+construir todavía — una sola pantalla de Setup donde meter KP, KI y
+KD a mano y aplicarlos juntos recién al confirmar con el botón.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `sesiones/plan-mejoras-v4.3.md` | Plan de diseño: por qué se descarta el sistema actual, diseño de la pantalla única de Setup (layout, gesto de entrada, comportamiento de la bomba, confirmación), qué se elimina (doble pulsación, pantallas 4/5/6), 5 decisiones abiertas para aprobación |
+
+### Decisiones confirmadas por el usuario
+
+| # | Decisión | Resultado |
+|---|---|---|
+| 1 | Umbral de pulsación larga para entrar a Setup | 2 segundos |
+| 2 | Estado de la bomba durante Setup | Apagada (PWM=0) |
+| 3 | Timeout en Setup sin confirmar | Sin timeout |
+| 4 | Pantalla 3 "Ganancias" (solo lectura, de v4.2) | Se mantiene |
+| 5 | Numeración de versión | v4.3 |
+
+### Pendientes
+
+- [ ] Construir v4.3 según el plan aprobado (ver Sesión 022)
+
+---
+
+## Sesión 022 — Firmware v4.3: pantalla única de Setup (construcción)
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba en prototipo real.
+
+### Objetivo
+Construir v4.3 según `plan-mejoras-v4.3.md` (Sesión 021): reemplazar
+el sistema de ajuste de v4.0-v4.2 por una sola pantalla de Setup.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.3/*` | Snapshot congelado de v4.3 |
+| `ArduinoIDEcontrol-caudal/v4.3/control-caudal/*` | Copia plana v4.3 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | Se quitan `DOUBLE_PRESS_MS`, `CONFIRM_KD_MS`; `LONG_PRESS_MS` 3000→2000; cabecera y comentario de pantallas actualizados a v4.3 |
+| `src/firmware/control-caudal.ino` | `verificar_boton()` simplificada a un solo gesto (pulsación larga → Setup; cualquier pulsación en Setup confirma); `loop_control()`: pantalla 4 pasa a rama "congelada" que lee los 3 pots y apaga la bomba, sin calcular PID; se eliminan los `case` de pantallas 5 y 6; splash a "v4.3 Iniciando" |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Limpiar `pulsos` al entrar y salir de Setup, igual que el fix de la Sesión 010 | Al volver a existir una pantalla congelada (Setup no llama a `calcular_caudal()` mientras la bomba está apagada), reaparece el mismo riesgo de pico falso de PV; se aplicó el fix preventivamente en vez de esperar a que se manifestara |
+| `pi.reset()` al confirmar Setup | Vuelve al criterio de v3.0-v3.4: evita que el integrador arrastre algo de antes del cambio de ganancias |
+| Mantener pantalla 3 "Ganancias" sin cambios | Ya estaba aprobado en el plan — es complementaria a Setup (consulta sin detener la bomba) |
+| No tocar `PIController.h`/`.cpp` | El cambio es de navegación/UI, no de la ley de control — el PID (con término D) queda idéntico |
+
+### Pendientes
+
+- [ ] Cargar v4.3 al Arduino y verificar el flujo completo: pulsación larga (2s) → Setup → girar pots → confirmar → control retomado sin picos
+- [ ] Confirmar que la navegación normal (clic corto) ya no tiene el retraso de ~400ms que tenía en v4.0-v4.2
+- [ ] Resto de pendientes heredados: correr los 14 tests de `test_pi_controller.cpp`, sintonizar KP/KI/KD en campo, verificar diagnóstico de A3/sensor (Sesión 019)
+
+---
+
+## Sesión 023 — Firmware v4.4: debounce en el sensor de pulsos
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba y, sobre todo, de recalibración física en el prototipo real.
+
+### Objetivo
+El usuario reportó en el prototipo real que, con SetPoint=0.7 L/min,
+el PWM llegaba a saturar en el máximo (255) pero el PV se quedaba en
+~0.1 L/min sin moverse — "no funciona nada". Se pidió revisar la
+lógica del circuito y los valores de calibración en detalle.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Diagnóstico
+
+Se verificó matemáticamente que `PIController::compute()` funciona
+correctamente: con KP≈2, KI≈0.5 y error=0.7, la salida satura al
+máximo en el primer ciclo — comportamiento esperado, no un bug. El
+problema no está en el algoritmo de control, está en la medición.
+
+Revisando `contar_pulso()` (el ISR que cuenta pulsos del GFS401), no
+tenía ningún filtro de ruido — cada flanco RISING sumaba un pulso sin
+protección. Cruzando esto con la calibración de la Sesión 009
+(`PULSOS_POR_LITRO=41689 = 5880 × 7.09`), un factor de corrección de
+7.09x es demasiado grande para ser tolerancia de fabricación del
+sensor — es mucho más consistente con ruido/rebote inflando el
+conteo. Dato que refuerza la sospecha: la frecuencia de PWM en el
+pin 9 de un Uno es ~490 Hz (periodo ~2.04 ms), un sospechoso directo
+de acoplarse como ruido eléctrico a través del L298N (ya documentado
+como riesgo desde la Sesión 009).
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.4/*` | Snapshot congelado de v4.4 |
+| `ArduinoIDEcontrol-caudal/v4.4/control-caudal/*` | Copia plana v4.4 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/config.h` | `SENSOR_DEBOUNCE_US` nuevo (2000 us); nota de advertencia sobre `PULSOS_POR_LITRO` (sigue en 41689, calibrado sobre conteo ruidoso, pendiente recalibrar); cabecera actualizada a v4.4 |
+| `src/firmware/control-caudal.ino` | `contar_pulso()` reescrito con debounce por `micros()`; nueva variable `ultimo_pulso_us` |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Debounce en microsegundos (`micros()`), no en milisegundos | A caudal máximo se esperan pulsos con periodo de pocos milisegundos; un debounce en `millis()` sería demasiado grosero y perdería pulsos reales |
+| `SENSOR_DEBOUNCE_US = 2000` | Cubre con margen el periodo de PWM (~2.04 ms), sospechoso principal de la fuente de ruido |
+| No tocar `PULSOS_POR_LITRO` en esta sesión | Corregir el conteo y recalibrar son dos pasos distintos — cambiar el valor sin datos reales nuevos sería inventar un número. Se documentó el procedimiento completo para que el usuario lo haga con el prototipo real |
+| No tocar `PIController.h`/`.cpp` | Ya se verificó que el algoritmo de control no tiene ningún problema |
+
+### Pendientes
+
+- [ ] Cargar v4.4 al Arduino
+- [ ] Repetir la prueba (SetPoint 0.7) y ver si cambia el comportamiento
+- [ ] **Recalibrar `PULSOS_POR_LITRO`** con el procedimiento documentado en `src/versions/v4.4/VERSION.md` (medir 1 litro real a mano, comparar contra `LT:` del sistema, recalcular el factor) — es el paso más importante pendiente
+- [ ] Resintonizar KP/KI/KD después de recalibrar (la escala del caudal medido cambia)
+- [ ] Resto de pendientes heredados: correr los 14 tests de `test_pi_controller.cpp`
+
+---
+
+## Sesión 024 — Causa raíz confirmada: sensor sin señal. Rollback a v4.0
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada.
+
+### Objetivo
+Cerrar el diagnóstico del problema "PWM al máximo, PV sin moverse" que
+venía arrastrándose desde la Sesión 023, y eliminar las versiones que
+no atacaban la causa real.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Diagnóstico final — CAUSA RAÍZ CONFIRMADA
+
+En la pantalla 3 de `FASE_DIAGNOSTICO` (bomba cicla sola ON/OFF antes
+de entrar a control), el campo **"Puls" se queda en 0 (o casi 0) aun
+con la bomba en ON**. Esto es concluyente:
+
+> **El sensor GFS401 no está generando señal de pulsos en el pin 2,
+> independientemente de la bomba, la calibración, el debounce, o
+> cualquier otra cosa del firmware.**
+
+Esto descarta definitivamente que el problema sea de software. Los
+intentos de las Sesiones 010-023 (PID, término derivativo, pantallas
+de ajuste, debounce en el ISR) fueron todos diagnósticos y
+correcciones legítimas sobre el camino de señal *asumiendo* que el
+sensor entregaba pulsos — pero el punto de falla real está *antes* de
+que cualquier código pueda actuar: no hay señal que contar.
+
+**Es un problema de hardware/instalación del sensor**, no de firmware.
+Sospechas a revisar físicamente (no se puede diagnosticar más desde
+el código):
+- Continuidad de los 3 cables del sensor (rojo=5V, negro=GND,
+  amarillo=señal→pin 2) con multímetro.
+- Que el sensor esté efectivamente recibiendo 5V.
+- Que el rotor gire libre (sin trabarse) cuando pasa agua o al girarlo
+  a mano.
+- Que el pin 2 del Arduino no esté dañado o mal soldado.
+- Descartar el sensor en sí probando con otra unidad si hay disponible.
+
+### Archivos eliminados
+
+| Archivo/carpeta | Motivo |
+|---|---|
+| `src/versions/v4.1/`, `v4.2/`, `v4.3/`, `v4.4/` | Ninguna atacaba la causa real (hardware del sensor); el usuario pidió volver a v4.0 como base |
+| `ArduinoIDEcontrol-caudal/v4.1/` … `v4.4/` | Ídem |
+
+### Archivos modificados (revertidos a v4.0)
+
+| Archivo | Cambio |
+|---|---|
+| `src/firmware/control-caudal.ino` | Restaurado byte a byte desde `src/versions/v4.0/` |
+| `src/firmware/config.h` | Restaurado byte a byte desde `src/versions/v4.0/` |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con el `src/firmware` restaurado |
+
+`PIController.h`/`.cpp` no se tocaron: se verificó con `diff` que no
+cambiaron en ninguna versión entre v4.0 y v4.4.
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Volver a v4.0 completo (no solo deshacer v4.4) | El usuario pidió explícitamente esta vez volver hasta v4.0, no solo el último paso — las pantallas de Setup (v4.1-v4.3) tampoco resuelven nada mientras el sensor no tenga señal, y simplifican el terreno para retomar cuando el hardware esté resuelto |
+| No modificar nada relacionado al sensor en el firmware por ahora | Cualquier cambio de software es inútil hasta confirmar que el sensor físicamente entrega señal; seguir iterando en código sin esa confirmación desperdicia sesiones (como pasó en 010-023) |
+| Mantener `test_sensor.ino` (Sesión 017) y la nota técnica/plan de KD | No son "versiones" de firmware, son herramientas y documentación que siguen siendo válidas una vez resuelto el sensor |
+
+### Pendientes
+
+- [ ] **Resolver el hardware del sensor primero** — sin esto, ningún cambio de firmware va a arreglar el control de caudal. Ver checklist de arriba (continuidad, alimentación, rotor libre, pin del Arduino, probar otro sensor)
+- [ ] Usar `ArduinoIDEcontrol-caudal/diagnostico/test_sensor/test_sensor.ino` (Sesión 017) para aislar aún más el problema si hace falta
+- [ ] Una vez confirmado que el sensor entrega pulsos reales, retomar: recalibrar `PULSOS_POR_LITRO` (procedimiento: medir 1L real, comparar contra `LT:`, `nuevo = actual × litros_mostrados/litros_reales`)
+- [ ] Recién después de eso tiene sentido retomar el término derivativo (KD) y las pantallas de ajuste, si se quieren reconstruir
+
+---
+
+## Sesión 025 — Firmware v4.1 (nueva): base v3.4, pantallas simplificadas + PID
+
+- **Fecha:** 10/07/2026
+- **Estado:** Completada (construcción). Pendiente de carga/prueba — en particular, de confirmar primero que el sensor mide (Sesión 024).
+
+### Objetivo
+El usuario pidió retomar desde v3.4 (no desde v4.0-v4.4) con un
+conjunto acotado de cambios: mantener el diagnóstico de arranque
+igual salvo agregar chequeo del potenciómetro A3 y del sensor de
+flujo; simplificar `FASE_CONTROL` a una pantalla principal
+(SP/PV/E/Litros) y una pantalla de ganancias (KP/KI/KD) ajustable en
+vivo, con la bomba reaccionando en tiempo real. Se numera como v4.1
+por el cambio de ley de control (PI→PID), aunque la base sea v3.4.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+
+| Archivo | Descripción |
+|---------|-------------|
+| `src/versions/v4.1/*` | Snapshot congelado de la nueva v4.1 (base v3.4) |
+| `ArduinoIDEcontrol-caudal/v4.1/control-caudal/*` | Copia plana v4.1 para Arduino IDE |
+
+### Archivos modificados
+
+| Archivo | Cambio |
+|---------|--------|
+| `src/firmware/*` | Reemplazado por completo desde `src/versions/v3.4/` como punto de partida, luego modificado (ver detalle abajo) |
+| `PIController.h`/`.cpp` | Término derivativo agregado: `_kd`, `_pv_prev`, `setKd()`, `compute()` con `d_term` sobre la medición filtrada, anti-windup actualizado, `reset()` limpia `_pv_prev` |
+| `config.h` | `PIN_POT_KD` (A3), `KD`/`KD_MIN`/`KD_MAX`, `DIAG_PULSOS_WINDOW_MS`; se quita `LONG_PRESS_MS` (ya no hay pulsación larga); cabecera v4.1 con nota de base v3.4 y por qué se descartaron v4.0-v4.4 |
+| `control-caudal.ino` | `leer_kd()` nueva; `verificar_boton()` simplificada a un solo gesto (pulsación corta alterna pantalla 0/1); `loop_diagnostico()` con pantalla 3 nueva (A3 + pulsos/seg + estado bomba); `loop_control()` sin pantalla congelada — ambas pantallas corren el control en vivo; pantalla 0 = Principal (SP/PV/E/Litros), pantalla 1 = Ganancias en vivo (KP/KI/KD); `loop_serial()` con campo `KD:`; splash a "v4.1 Iniciando" |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado |
+
+### Decisiones técnicas
+
+| Decisión | Justificación |
+|----------|---------------|
+| Eliminar las pantallas "Pot", "Potencia" y "Litros" separadas de v3.4 | No fueron pedidas; el usuario describió explícitamente solo dos pantallas (Principal con litros incluido, y Ganancias) |
+| Pantalla de Ganancias en vivo (bomba reacciona en tiempo real), no congelada como en v3.0-v3.4 | Pedido explícito del usuario esta vez: "que la bomba se ajuste en el propio tiempo real" |
+| Un solo gesto (pulsación corta) para toda la navegación, sin pulsación larga | Con solo 2 pantallas y ambas en vivo, no hace falta un "modo de ajuste" separado — cualquier pantalla ya permite ver y tocar las ganancias |
+| Reutilizar el patrón de pulsos/seg de la Sesión 019/023 para la pantalla 3 de diagnóstico | Mismo criterio ya probado: leer `pulsos` por diferencia sin resetear el contador real, para no interferir con nada más |
+| No tocar `PULSOS_POR_LITRO` ni agregar debounce al sensor en esta sesión | Fuera del pedido puntual del usuario; queda documentada la sospecha (Sesión 023/024) para retomar cuando corresponda |
+
+### Pendientes
+
+- [ ] Cargar v4.1 al Arduino y revisar primero la pantalla 3 de diagnóstico ("Puls" debe subir con la bomba en ON) — sin esto, ningún ajuste de ganancias va a servir
+- [ ] Si el sensor está resuelto, probar pantalla 1 (Ganancias): confirmar que la bomba reacciona en vivo al girar KP/KI/KD
+- [ ] Confirmar regresión: con KD=0 el comportamiento debe ser idéntico al PI de v3.4
+- [ ] Recalibrar `PULSOS_POR_LITRO` una vez confirmado que el sensor mide bien
+- [ ] Sintonizar KP/KI/KD en campo

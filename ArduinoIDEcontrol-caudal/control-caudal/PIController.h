@@ -24,12 +24,11 @@
 // KD: amortigua la respuesta (menos sobreimpulso), por defecto en 0
 // Ts: cada cuánto tiempo se hace el cálculo
 //
-// Nota de diseño (v4.0): KD se calcula sobre measurement (PV), no
-// sobre error, para no generar un pico artificial cuando cambia el
+// Nota de diseño: KD se calcula sobre measurement (PV), no sobre
+// error, para no generar un pico artificial cuando cambia el
 // SetPoint ("derivative kick"). measurement ya llega filtrado con un
 // EMA (ver ALPHA_FILTRO en config.h) antes de entrar acá, así que no
 // hace falta un segundo filtro para el término derivativo.
-// Detalle completo: docs/nota-tecnica-ganancia-derivativa.md
 // ============================================================
 
 class PIController {
@@ -56,13 +55,15 @@ public:
     void reset();
 
     // Permite cambiar KP y KI mientras el sistema está funcionando
-    // sin tener que apagar y reprogramar el Arduino
+    // sin tener que apagar y reprogramar el Arduino. No resetea nada:
+    // se llama cada ciclo mientras el usuario gira los potenciometros
+    // (ajuste en vivo), y resetear en cada lectura rompería la
+    // observacion del comportamiento en regimen.
     void setGains(float kp, float ki);
 
-    // Permite cambiar KD mientras el sistema está funcionando, sin
-    // resetear el integral ni la memoria de la derivada — se llama
-    // cada ciclo mientras el usuario gira el potenciómetro KD, para
-    // poder ver el efecto en vivo sin reiniciar el controlador cada vez.
+    // Permite cambiar KD mientras el sistema está funcionando, igual
+    // criterio que setGains(): no resetea nada, pensado para llamarse
+    // cada ciclo mientras se ajusta en vivo.
     void setKd(float kd);
 
     // Muestra cuánto error se ha ido acumulando (para diagnóstico)
