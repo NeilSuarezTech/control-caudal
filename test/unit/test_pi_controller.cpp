@@ -1,7 +1,7 @@
 /*
  * test_pi_controller.cpp
  * Pruebas unitarias del controlador PI (compilar y ejecutar en PC)
- * Compilar: g++ -o test_pi test_pi_controller.cpp ../src/firmware/PIController.cpp -I../src/firmware
+ * Compilar: g++ -o test_pi test_pi_controller.cpp ../../src/firmware/PIController.cpp -I../../src/firmware
  *
  * Nota v2.0: TS actualizado de 0.1 s a 0.5 s para reflejar el parametro
  * real del firmware. La logica del PI no cambia; solo la acumulacion del
@@ -23,7 +23,7 @@
 
 #include <iostream>
 #include <cmath>
-#include "../src/firmware/PIController.h"
+#include "../../src/firmware/PIController.h"
 
 int total   = 0;
 int pasaron = 0;

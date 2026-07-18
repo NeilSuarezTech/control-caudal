@@ -1,5 +1,6 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
+#include <EEPROM.h>
 #include "config.h"
 #include "PIController.h"
 
@@ -12,7 +13,8 @@ typedef enum {
     FASE_BTN_OK,
     FASE_CONFIRMAR,
     FASE_ESPERA,
-    FASE_CONTROL
+    FASE_CONTROL,
+    FASE_CAL            // Calibracion volumetrica (entra manteniendo el boton 2 s en DIAGNOSTICO)
 } EstadoSistema;
 
 EstadoSistema estado     = FASE_DIAGNOSTICO;
@@ -35,8 +37,12 @@ float kd_nuevo          = KD;
 // ---- Contador de litros -----------------------------------------
 float litros_total = 0.0;
 
+// ---- Factor K del sensor (cargado de EEPROM en setup) ----------
+float factor_k   = PULSOS_POR_LITRO_DEF;   // usado en calcular_caudal()
+int   calibrado  = CALIB_NO_CALIB;         // CALIB:0 / CALIB:1 en serial
+
 // ---- Navegacion de pantallas ------------------------------------
-// 0: Principal (SP/PV/E/Litros) | 1: Ganancias (KP/KI/KD, en vivo)
+// 0: Principal (SP/PV) | 1: Litros | 2: Estado (E/PWM) | 3: Ganancias
 int lcd_pantalla = 0;
 
 // ---- Variables del diagnostico ----------------------------------
@@ -63,6 +69,14 @@ bool          boton_held    = false;
 // ---- Serial -----------------------------------------------------
 unsigned long serial_anterior = 0;
 
+// ---- Variables de FASE_CAL (calibracion volumetrica) ------------
+enum { CAL_VERTIENDO, CAL_VOLUMEN, CAL_DONE };
+unsigned long cal_t0         = 0;
+unsigned long cal_done_timer = 0;
+unsigned long cal_pulsos     = 0;
+float         cal_volumen    = 0.0f;
+int           cal_estado     = CAL_VERTIENDO;
+
 // ---- ISR: cuenta pulsos del sensor GFS401 -----------------------
 void contar_pulso() { pulsos++; }
 
@@ -71,21 +85,45 @@ float leer_setpoint() { return (analogRead(PIN_POT)    / 1023.0f) * SP_MAX; }
 float leer_kp()       { return KP_MIN + (analogRead(PIN_POT_KP) / 1023.0f) * (KP_MAX - KP_MIN); }
 float leer_ki()       { return KI_MIN + (analogRead(PIN_POT_KI) / 1023.0f) * (KI_MAX - KI_MIN); }
 float leer_kd()       { return KD_MIN + (analogRead(PIN_POT_KD) / 1023.0f) * (KD_MAX - KD_MIN); }
+// En FASE_CAL, A0 se reinterpreta como VOLUMEN (0..1023 -> 0..CAL_VOL_MAX L)
+float leer_volumen_cal() { return (analogRead(PIN_POT) / 1023.0f) * CAL_VOL_MAX; }
 
 float calcular_caudal() {
     noInterrupts();
     unsigned long p = pulsos; pulsos = 0;
     interrupts();
-    return (p * 60.0f) / (PULSOS_POR_LITRO * TS);
+    return (p * 60.0f) / (factor_k * TS);
+}
+
+// ================================================================
+// CARGA / GUARDA DEL FACTOR K EN EEPROM
+// ================================================================
+void cargar_k_eeprom() {
+    float k_leido;
+    EEPROM.get(CAL_EEPROM_ADDR, k_leido);
+    // Validar: fuera de rango plausible o bytes virgenes (0xFF...) = no calibrado
+    bool virgen = (k_leido != k_leido); // NaN si EEPROM estaba sin escribir
+    if (virgen || k_leido < CAL_K_MIN || k_leido > CAL_K_MAX) {
+        factor_k  = PULSOS_POR_LITRO_DEF;
+        calibrado = CALIB_NO_CALIB;
+    } else {
+        factor_k  = k_leido;
+        calibrado = CALIB_CALIBRADO;
+    }
+}
+
+void guardar_k_eeprom(float k) {
+    factor_k  = k;
+    calibrado = CALIB_CALIBRADO;
+    EEPROM.put(CAL_EEPROM_ADDR, k);
 }
 
 // ================================================================
 // PULSADOR
-// Fases no-CONTROL: accion en flanco de bajada (igual que v3.1)
-// FASE_CONTROL:     una pulsacion corta en flanco de subida alterna
-//   entre pantalla 0 (Principal) y 1 (Ganancias). No hay gesto de
-//   pulsacion larga: las dos pantallas corren el control en vivo,
-//   asi que no hace falta un modo de ajuste separado.
+// Fases no-CONTROL/CAL: accion en flanco de bajada.
+// FASE_CONTROL:     una pulsacion corta (flanco de subida) alterna pantallas.
+// FASE_DIAGNOSTICO: mantener CAL_HOLD_MS -> entra a FASE_CAL.
+// FASE_CAL:         una pulsacion corta confirma la calibracion y vuelve.
 // ================================================================
 void verificar_boton() {
     bool est = digitalRead(PIN_BOTON);
@@ -132,19 +170,46 @@ void verificar_boton() {
             case FASE_CONTROL:
                 // Se procesa en flanco de subida
                 break;
+
+            case FASE_CAL:
+                // Se procesa en flanco de subida (confirmar)
+                break;
         }
     }
 
-    // Flanco de subida: solo aplica en FASE_CONTROL
+    // Flanco de subida: FASE_CONTROL o FASE_CAL
     if (est == HIGH && boton_prev == LOW && boton_held) {
         boton_held = false;
+
         if (estado == FASE_CONTROL) {
-            // Pulsacion corta: alterna entre pantalla 0 y 1. Ambas
-            // corren el control en vivo -- no hace falta limpiar
-            // pulsos ni resetear nada al cambiar de pantalla.
-            lcd_pantalla = (lcd_pantalla + 1) % 2;
+            // Pulsacion corta: alterna entre las 4 pantallas. Ambas
+            // corren el control en vivo -- no limpia pulsos ni resetea.
+            lcd_pantalla = (lcd_pantalla + 1) % 4;
             lcd.clear();
         }
+        else if (estado == FASE_CAL) {
+            // Pulsacion corta: confirmar volumen y calcular K = pulsos/volumen
+            if (cal_pulsos > 0 && cal_volumen > 0.0001f) {
+                float k = (float)cal_pulsos / cal_volumen;
+                guardar_k_eeprom(k);
+            }
+            cal_estado = CAL_DONE;
+            cal_done_timer = ahora;
+            lcd.clear();
+        }
+    }
+
+    // Mantener el boton en DIAGNOSTICO -> FASE_CAL (pulsacion larga)
+    if (estado == FASE_DIAGNOSTICO && boton_held && est == LOW &&
+        (ahora - boton_press_t) >= CAL_HOLD_MS) {
+        boton_held = false;   // consume el gesto
+        analogWrite(PIN_PWM, 0);
+        cal_pulsos     = 0;
+        cal_volumen    = 0.0f;
+        cal_t0         = ahora;
+        cal_estado     = CAL_VERTIENDO;
+        estado         = FASE_CAL;
+        lcd.clear();
     }
 
     boton_prev = est;
@@ -173,11 +238,6 @@ void loop_diagnostico() {
     float v_kd   = (adc_kd / 1023.0f) * 5.0f;
     bool  btn    = (digitalRead(PIN_BOTON) == LOW);
 
-    // Pulsos del sensor en la ultima ventana de 1 s (no resetea el
-    // contador real: calcula la diferencia contra la lectura
-    // anterior, para no interferir con nada mas). Sirve para
-    // confirmar que el sensor esta midiendo mientras la bomba
-    // cicla ON/OFF, antes de entrar a control.
     if (ahora - diag_pulsos_timer >= DIAG_PULSOS_WINDOW_MS) {
         diag_pulsos_timer = ahora;
         noInterrupts();
@@ -273,11 +333,54 @@ void loop_espera() {
 }
 
 // ================================================================
+// FASE_CAL  -  Calibracion volumetrica por hardware
+//  ESTADO_VERTIENDO: bomba a CAL_PWM por CAL_TIEMPO s, cuenta pulsos.
+//  ESTADO_VOLUMEN:   bomba apagada; usuario marca volumen en A0; corto confirma.
+//  ESTADO_DONE:      muestra K guardado; a los 2 s vuelve a DIAGNOSTICO.
+// ================================================================
+void loop_cal() {
+    unsigned long ahora = millis();
+
+    if (cal_estado == CAL_VERTIENDO) {
+        analogWrite(PIN_PWM, CAL_PWM);
+        lcd.setCursor(0, 0); lcd.print("CALIBRANDO...  ");
+        int seg_left = CAL_TIEMPO - (int)((ahora - cal_t0) / 1000UL);
+        lcd.setCursor(0, 1); lcd.print("espera "); lcd.print(seg_left); lcd.print(" s       ");
+        if (ahora - cal_t0 >= CAL_TIEMPO * 1000UL) {
+            analogWrite(PIN_PWM, 0);
+            noInterrupts();
+            cal_pulsos = pulsos;   // pulsos acumulados durante el vertido
+            pulsos = 0;
+            interrupts();
+            cal_estado = CAL_VOLUMEN;
+            lcd.clear();
+        }
+    }
+    else if (cal_estado == CAL_VOLUMEN) {
+        cal_volumen = leer_volumen_cal();
+        lcd.setCursor(0, 0);
+        lcd.print("Pulsos:"); lcd.print((int)cal_pulsos); lcd.print("   ");
+        lcd.setCursor(0, 1);
+        lcd.print("Vol:"); lcd.print(cal_volumen, 2); lcd.print(" L  ");
+        lcd.setCursor(13, 1); lcd.print("[OK]");
+        // La confirmacion (pulsacion corta) la maneja verificar_boton()
+    }
+    else if (cal_estado == CAL_DONE) {
+        lcd.setCursor(0, 0);
+        lcd.print("K:"); lcd.print(factor_k, 0); lcd.print(" OK        ");
+        lcd.setCursor(0, 1);
+        lcd.print("CALIB:"); lcd.print(calibrado); lcd.print(" (guardado) ");
+        if (ahora - cal_done_timer >= 2000UL) {
+            lcd.clear();
+            estado = FASE_DIAGNOSTICO;
+        }
+    }
+}
+
+// ================================================================
 // FASE_CONTROL
-// v4.1: las dos pantallas (0 y 1) corren el mismo calculo de control
-// cada ciclo TS -- no hay pantalla congelada. La unica diferencia es
-// que en pantalla 1 ademas se leen y aplican KP/KI/KD en vivo, y que
-// se dibuja distinto.
+// Pantallas 0/1/2/3 corren el mismo control; la unica diferencia es
+// el dibujo y que en pantalla 3 se leen/aplican KP/KI/KD en vivo.
 // ================================================================
 void loop_control() {
     unsigned long ahora = millis();
@@ -292,7 +395,7 @@ void loop_control() {
             setpoint_anterior = setpoint;
         }
 
-        if (lcd_pantalla == 1) {
+        if (lcd_pantalla == 3) {
             kp_nuevo = leer_kp();
             ki_nuevo = leer_ki();
             kd_nuevo = leer_kd();
@@ -317,18 +420,31 @@ void loop_control() {
 
         switch (lcd_pantalla) {
             case 0:
-                // Principal: SP, PV, E y litros totales acumulados
+                // Principal LIMPIA: solo SP y PV con unidad
                 lcd.setCursor(0, 0);
-                lcd.print("SP:"); lcd.print(setpoint, 1);
-                lcd.print(" PV:"); lcd.print(caudal, 1); lcd.print("      ");
+                lcd.print("SP:"); lcd.print(setpoint, 2); lcd.print(" "); lcd.print(UNIT);
                 lcd.setCursor(0, 1);
-                lcd.print("E:"); lcd.print(error, 1);
-                lcd.print(" LT:"); lcd.print(litros_total, 2); lcd.print("  ");
+                lcd.print("PV:"); lcd.print(caudal,   2); lcd.print(" "); lcd.print(UNIT);
                 break;
 
             case 1:
-                // Ganancias en vivo: KP/KI/KD, la bomba reacciona
-                // en tiempo real mientras se giran los pots
+                // Litros (DEDICADO)
+                lcd.setCursor(0, 0);
+                lcd.print("Litros totales");
+                lcd.setCursor(0, 1);
+                lcd.print("LT:"); lcd.print(litros_total, 2); lcd.print(" L      ");
+                break;
+
+            case 2:
+                // Estado: error y PWM
+                lcd.setCursor(0, 0);
+                lcd.print("E:");  lcd.print(error, 2);
+                lcd.setCursor(0, 1);
+                lcd.print("PWM:"); lcd.print(pwm_out); lcd.print("       ");
+                break;
+
+            case 3:
+                // Ganancias en vivo
                 lcd.setCursor(0, 0);
                 lcd.print("KP:"); lcd.print(kp_nuevo, 2);
                 lcd.print(" KI:"); lcd.print(ki_nuevo, 2); lcd.print("  ");
@@ -358,9 +474,12 @@ void loop_serial() {
         Serial.print(",KP:");   Serial.print(kp_nuevo,   2);
         Serial.print(",KI:");   Serial.print(ki_nuevo,   2);
         Serial.print(",KD:");   Serial.print(kd_nuevo,   2);
+        Serial.print(",LT:");   Serial.print(litros_total, 2);
+        Serial.print(",UNIT:"); Serial.print(UNIT);
+        Serial.print(",K:");    Serial.print(factor_k, 0);
+        Serial.print(",CALIB:");Serial.print(calibrado);
         Serial.print(",BTN:");  Serial.print(digitalRead(PIN_BOTON));
-        Serial.print(",PAN:");  Serial.print(lcd_pantalla);
-        Serial.print(",LT:");   Serial.println(litros_total, 2);
+        Serial.print(",PAN:");  Serial.println(lcd_pantalla);
     }
 }
 
@@ -383,9 +502,11 @@ void setup() {
     lcd.init();
     lcd.backlight();
     lcd.setCursor(0, 0); lcd.print("Control Caudal");
-    lcd.setCursor(0, 1); lcd.print("v4.1 Iniciando");
+    lcd.setCursor(0, 1); lcd.print("v4.2 Iniciando");
     delay(1500);
     lcd.clear();
+
+    cargar_k_eeprom();   // usa K calibrado si existe, sino el default
 
     unsigned long t0 = millis();
     diag_pump_timer   = t0;
@@ -405,6 +526,7 @@ void loop() {
         case FASE_CONFIRMAR:   loop_confirmar();   break;
         case FASE_ESPERA:      loop_espera();      break;
         case FASE_CONTROL:     loop_control();     break;
+        case FASE_CAL:         loop_cal();         break;
     }
 
     loop_serial();

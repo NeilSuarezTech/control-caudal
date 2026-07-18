@@ -33,6 +33,7 @@
 | [Sesión 023](#sesión-023) | 10/07/2026 | v4.4: diagnóstico de campo (PWM al máximo, PV sin moverse) — debounce en el ISR del sensor |
 | [Sesión 024](#sesión-024) | 10/07/2026 | Causa raíz confirmada: sensor sin señal (Puls=0 con bomba ON). Rollback v4.1-v4.4, vuelve v4.0 |
 | [Sesión 025](#sesión-025) | 10/07/2026 | v4.1 (nueva, base v3.4): pantallas simplificadas (Principal + Ganancias en vivo), PID, chequeo de A3/sensor en diagnóstico |
+| [Sesión 026](#sesión-026) | 18/07/2026 | v4.2: pantalla limpia (SP/PV con L/min) + litros en pantalla dedicada + calibración volumétrica por hardware (FASE_CAL, EEPROM) |
 
 ---
 
@@ -1701,3 +1702,68 @@ por el cambio de ley de control (PI→PID), aunque la base sea v3.4.
 - [ ] Confirmar regresión: con KD=0 el comportamiento debe ser idéntico al PI de v3.4
 - [ ] Recalibrar `PULSOS_POR_LITRO` una vez confirmado que el sensor mide bien
 - [ ] Sintonizar KP/KI/KD en campo
+
+---
+
+## Sesión 026
+
+- **Fecha:** 18/07/2026
+- **Estado:** Completada (construcción de v4.2; pendiente de carga en hardware real)
+
+### Objetivo
+Atender la retroalimentación del profesor (Semana 13) en su parte de programación:
+(1) fijar la unidad de trabajo, (2) ordenar la pantalla principal (solo SP y PV
+con unidad) y (3) calibrar volumétricamente el sensor. Alcance: solo firmware;
+el informe lo cubre otro compañero.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+| Archivo | Descripción |
+|---|---|
+| `docs/plan-maestro-v4.2.md` | Plan maestro de mejoras v4.2 (documento de importancia) |
+| `docs/manual-demo.md` | Manual de demostración para el profesor (cómo funciona + rutina de demo) |
+| `src/versions/v4.2/*` | Snapshot congelado de la v4.2 |
+| `ArduinoIDEcontrol-caudal/v4.2/control-caudal/*` | Copia plana v4.2 para Arduino IDE |
+
+### Archivos modificados
+| Archivo | Cambio |
+|---|---|
+| `src/firmware/config.h` | `UNIT` ("L/min"), `PULSOS_POR_LITRO_DEF`, constantes `CAL_*`; cabecera v4.2 |
+| `src/firmware/control-caudal.ino` | `FASE_CAL` + `loop_cal()`; 4 pantallas (litros dedicadas); `factor_k` en `calcular_caudal()`; carga/guardado EEPROM en setup(); serial con `UNIT/K/CALIB` |
+| `ArduinoIDEcontrol-caudal/control-caudal/*` | Sincronizado con src/firmware |
+| `sesiones/plan-mejoras-v4.2.md` | Plan técnico v4.2 (ya existía como plan, ahora implementado) |
+| `sesiones/sesiones.md` | Esta entrada (Sesión 026) |
+
+### Decisiones técnicas
+| Decisión | Justificación |
+|---|---|
+| Unidad L/min | El firmware ya opera en L/min; se hace visible en LCD/serial. El ejemplo del profe en L/s era solo ilustrativo |
+| Pantalla 0 solo SP/PV con unidad | El profesor vio "desordenada" la pantalla de v4.1 (SP/PV/E/Litros) |
+| Litros en pantalla dedicada (1) | Pedido explícito del usuario: su propia pantalla |
+| Calibración por hardware (sin serial) | Regla de usuario: toda interacción por pulsador y potenciómetros, cero comandos serial |
+| Mantener 2 s en DIAGNOSTICO -> FASE_CAL | Evita ambigüedad: en CONTROL la corta solo alterna pantallas |
+| A0 reutilizado como volumen en CAL | No hay pines libres; en CAL no se usa SetPoint, la etiqueta aclara que es volumen |
+| K en EEPROM | Persiste entre reinicios; si no hay calibración usa 41689 (`CALIB:0`) |
+
+### Problemas encontrados
+| Problema | Solución |
+|---|---|
+| g++ no disponible en bash de Windows | Compilado/verificado en WSL (g++ 15.2) |
+| No hay arduino-cli en el entorno | Verificación de compilación con stubs de Arduino (g++ -Wall -Wextra, EXIT=0); queda pendiente compilar/subir en hardware real |
+| El factor 41689 es sospechoso (Sesión 023/024) | Resuelto parcialmente: ahora se obtiene K real por calibración volumétrica y se guarda en EEPROM |
+
+### Verificación
+- Sketch v4.2 compila limpio con g++ 15.2 + stubs Arduino (`-Wall -Wextra`, EXIT=0).
+- Tests PID: 14/14 PASS (PIController sin cambios).
+- `src/firmware` ≡ `ArduinoIDEcontrol-caudal/control-caudal` (diff -rq OK).
+- `src/versions/v4.2` ≡ `ArduinoIDEcontrol-caudal/v4.2/control-caudal` (diff -rq OK).
+
+### Pendientes
+- [ ] Cargar v4.2 al Arduino (arduino-cli / Arduino IDE) y verificar en hardware
+- [ ] Ejecutar calibración volumétrica y registrar K real
+- [ ] Demo al profesor (docs/manual-demo.md): SP 0.40 L/min, PV persiguiendo SP, escalón, efecto de ganancias
+- [ ] Actualizar README.md y assets/diagrama-bloques.md a v4.2
+
