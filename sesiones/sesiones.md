@@ -1767,3 +1767,71 @@ el informe lo cubre otro compañero.
 - [ ] Demo al profesor (docs/manual-demo.md): SP 0.40 L/min, PV persiguiendo SP, escalón, efecto de ganancias
 - [ ] Actualizar README.md y assets/diagrama-bloques.md a v4.2
 
+---
+
+## Sesión 027 — Entregables para observaciones del profesor: diagrama de flujo, diagrama eléctrico, informe final y paper v2
+
+- **Fecha:** 24/07/2026
+- **Estado:** Completada (documentación). Pendiente de evidencia física de calibración y de pruebas de validación.
+
+### Objetivo
+Responder a las observaciones puntuales del profesor (Semana 13) que quedaron fuera del
+alcance de la Sesión 026 (solo firmware): diagrama de flujo verificado contra el código,
+diagrama eléctrico/electrónico con simbología y nomenclatura correcta, y evidencia de
+calibración del sistema. Adicionalmente, construir el informe final del proyecto siguiendo
+normas académicas y actualizar el paper existente a una versión 2 con los diagramas
+corregidos, y preparar mensajes de difusión del repositorio para la clase.
+
+### Participantes
+- Neil Edickson Suarez Arevalo
+- Jose Fabian Salas García
+
+### Archivos creados
+| Archivo | Descripción |
+|---|---|
+| `docs/diagrama-flujo-sistema.md` / `.pdf` | Diagrama de flujo verificado línea por línea contra `control-caudal.ino` v4.2, incluida `FASE_CAL` |
+| `docs/diagrama-electrico-v4.2.md` / `.pdf` | Esquemático con símbolos electrónicos reales y designadores de referencia (U1, U2, M1, S1, RV1–RV4, SW1, LCD1) |
+| `docs/demostracion-calibracion-v4.2.md` | Plantilla del procedimiento de calibración volumétrica, con checklist y tablas para completar con evidencia real |
+| `docs/informe-final-proyecto.md` / `.pdf` | Informe completo del proyecto: portada, hoja en blanco, índice, capítulos I–V, referencias, anexos |
+| `docs/paper-llenadora-flujo-continuo-v2.md` / `.pdf` | Versión 2 del paper (formato IEEE, 2 columnas) con los diagramas corregidos y sección nueva de calibración |
+| `assets/diagramas/diagrama-flujo.mmd` / `.svg` | Fuente Mermaid del diagrama de flujo y su render |
+| `assets/diagramas/elec-*.svg` | Figuras del esquemático por bloques (U1, potenciómetros, sensor, pulsador, LCD, L298N+bomba) |
+| `scripts/python/generar_diagrama_electrico.py` | Script (schemdraw) que genera las figuras del esquemático |
+
+### Archivos modificados
+| Archivo | Cambio |
+|---|---|
+| `hardware/schematics/wiring-diagram.md` | Nota al inicio con referencia cruzada al esquemático formal (`diagrama-electrico-v4.2.md`) |
+
+### Decisiones técnicas
+| Decisión | Justificación |
+|---|---|
+| `mermaid-cli` para el diagrama de flujo, `schemdraw` para el eléctrico, `md-to-pdf` para exportar | No había `pandoc`/LaTeX instalado; esta ruta evita instalar MiKTeX y usa herramientas ya disponibles (node, python) |
+| Diagrama eléctrico por bloques con "nombres de red" en vez de un único plano con cables cruzados | Técnica estándar en esquemáticos con muchos pines (equivalente a conectores de página); más legible que forzar todo en un solo dibujo |
+| Diagramas muy altos (el de flujo) se generan como página aparte a medida (`mmdc --pdfFit`) y se empalman con PyMuPDF | Insertados directo como imagen se cortaban entre páginas; como página propia del tamaño exacto del diagrama, no hay corte |
+| Numeración de página estampada con PyMuPDF después de fusionar, no generada por Puppeteer antes | Insertar la página del diagrama después de generar el PDF desincronizaba la numeración horneada por Puppeteer |
+| Resultados y pruebas de validación documentados como "pendiente" en vez de cifras inventadas | El firmware v4.2 no se ha cargado ni probado en hardware real (Sesión 026); no hay datos reales que reportar todavía |
+| Paper v1 se conserva sin modificar; v2 es un documento nuevo | Pedido explícito del usuario: no tocar el original, crear una versión aparte |
+| No incluir `Co-Authored-By: Claude` en los commits de este ni de otros proyectos del usuario | El usuario no quiere que la herramienta aparezca como coautor visible en GitHub (ver memoria de sesión) |
+
+### Problemas encontrados
+| Problema | Solución |
+|---|---|
+| El diagrama de flujo (imagen muy alta) se cortaba entre páginas al incrustarlo directo | Generado como página propia a medida (`mmdc --pdfFit`) y empalmado con PyMuPDF en la página correcta |
+| Footer de página de Puppeteer quedaba desincronizado tras insertar la página del diagrama | Se generó el PDF sin `displayHeaderFooter`, se fusionó, y se estampó la numeración final con PyMuPDF sobre el documento ya completo |
+| Margen superior de la portada del paper v2 ~0.5 cm mayor que el resto de páginas | El `<style>` quedaba como primer hijo de `<body>`; se resetearon márgenes explícitamente sobre el bloque de portada (`.titlewrap`) con `!important` |
+| Un commit incluyó `Co-Authored-By: Claude`, mostrando a Claude como coautor en GitHub | Confirmado con el usuario que no debe volver a pasar; registrado en memoria persistente para todos sus proyectos |
+
+### Verificación
+- Cada PDF se renderizó página por página (PyMuPDF → PNG) y se revisó visualmente antes de darlo por bueno (sin cortes, sin texto superpuesto).
+- El diagrama de flujo se contrastó línea por línea contra `src/firmware/control-caudal.ino` v4.2.
+- El diagrama eléctrico se contrastó contra los pines de `config.h`.
+- Se midieron los márgenes reales en píxeles del paper v2 (izq/der/abajo consistentes; arriba corregido de 70 pt a ~56–61 pt).
+- `git status` limpio tras el commit; `git push` confirmado contra `origin/master`.
+
+### Pendientes
+- [ ] Cargar v4.2 al Arduino y ejecutar la calibración volumétrica real; completar `docs/demostracion-calibracion-v4.2.md` con evidencia (fotos + log serial) y exportarlo a PDF
+- [ ] Ejecutar el procedimiento de validación (`test/integration/procedimiento-validacion.md`) y completar la tabla de resultados con datos reales
+- [ ] Decidir si se reescribe el commit `b79e092` (quitar `Co-Authored-By: Claude`) con `amend` + `push --force`, o se deja como registro histórico
+- [ ] Enviar a la clase y al profesor los mensajes de difusión del repositorio ya redactados
+
