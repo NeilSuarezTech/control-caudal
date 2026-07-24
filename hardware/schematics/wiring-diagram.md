@@ -1,5 +1,11 @@
 # Diagrama de Conexiones — Sistema de Control de Caudal
 
+> **Esquemático formal:** el diagrama con simbología electrónica real y
+> designadores de referencia (U1, U2, M1, S1, RV1–RV4, SW1, LCD1) está en
+> [`docs/diagrama-electrico-v4.2.md`](../../docs/diagrama-electrico-v4.2.md)
+> (respuesta a la observación del profesor, Semana 13). Este archivo se
+> conserva como fuente de datos/tabla de conexiones; los pines no cambiaron.
+
 > **v3.0** — Agrega pulsador de ajuste (Pin 3) y dos potenciómetros
 > para sintonización de KP (A1) y KI (A2) en campo.
 >

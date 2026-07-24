@@ -1,0 +1,66 @@
+flowchart TD
+    START(["Encendido"]) --> SETUP[/"setup(): pines, LCD, interrupción sensor"/]
+    SETUP --> LOADK[/"cargar_k_eeprom()"/]
+    LOADK --> DIAG
+
+    subgraph SM["Máquina de estados principal"]
+        DIAG["FASE_DIAGNOSTICO<br/>bomba cicla ON/OFF cada 5s<br/>4 pantallas de chequeo (A0..A3, botón, pulsos/s)"]
+        DIAG --> D1{"¿Pulsación corta?"}
+        D1 -- No --> DIAG
+        D1 -- "Sí" --> BTNOK["FASE_BTN_OK<br/>'PULSADOR OK'"]
+
+        DIAG --> D2{"¿Botón mantenido 2s?<br/>(CAL_HOLD_MS)"}
+        D2 -- No --> DIAG
+        D2 -- "Sí" --> CAL0
+
+        BTNOK --> T1{"¿3s transcurridos?<br/>(BTN_OK_MS)"}
+        T1 -- No --> BTNOK
+        T1 -- "Sí" --> CONF["FASE_CONFIRMAR<br/>'Iniciar control?'"]
+
+        CONF --> D3{"¿Pulsación?"}
+        D3 -- "Sí" --> RESET[/"Reset: pulsos, caudal,<br/>litros_total, PID"/]
+        RESET --> CTRL
+
+        CONF --> D4{"¿Timeout 30s?<br/>(CONFIRMAR_TIMEOUT_MS)"}
+        D4 -- "Sí" --> ESPERA["FASE_ESPERA<br/>'En espera...'"]
+        D4 -- No --> CONF
+
+        ESPERA --> D5{"¿Pulsación?"}
+        D5 -- "Sí" --> CONF
+        D5 -- No --> ESPERA
+
+        CTRL["FASE_CONTROL<br/>ciclo cada TS=0.5s"]
+        CTRL --> C1[/"Leer SP: ADC(A0) / 1023 × SP_MAX"/]
+        C1 --> C2{"¿|SP - SP_anterior| > 0.05?"}
+        C2 -- "Sí" --> C3["pi.reset()"]
+        C2 -- No --> C4
+        C3 --> C4[/"calcular_caudal():<br/>Q = pulsos·60 / (K·TS)"/]
+        C4 --> C5["Filtrar PV (EMA, ALPHA_FILTRO)<br/>litros_total += PV·TS/60"]
+        C5 --> C6["error = SP − PV"]
+        C6 --> C7["pi.compute() → pid_out"]
+        C7 --> C8{"¿pid_out ≤ 0?"}
+        C8 -- "Sí" --> C9["PWM = 0"]
+        C8 -- No --> C10["Escalar PWM entre<br/>PWM_ARRANQUE y PWM_MAX"]
+        C9 --> C11[/"analogWrite(PIN_PWM, PWM)"/]
+        C10 --> C11
+        C11 --> C12["Actualizar LCD según<br/>pantalla activa (0-3)"]
+        C12 --> C13{"¿Pulsación corta?"}
+        C13 -- "Sí" --> C14["pantalla = (pantalla+1) % 4"]
+        C13 -- No --> CTRL
+        C14 --> CTRL
+    end
+
+    subgraph CALSM["FASE_CAL — Calibración volumétrica (100% hardware)"]
+        CAL0["CAL_VERTIENDO<br/>bomba fija a CAL_PWM<br/>'CALIBRANDO... espera Ns'"]
+        CAL0 --> CD1{"¿CAL_TIEMPO (10s)<br/>transcurridos?"}
+        CD1 -- No --> CAL0
+        CD1 -- "Sí" --> CAL1[/"Apagar bomba<br/>cal_pulsos = pulsos acumulados"/]
+        CAL1 --> CAL2["CAL_VOLUMEN<br/>leer_volumen_cal(): A0 → 0..CAL_VOL_MAX L<br/>'Pulsos:N  Vol:X.XX L'"]
+        CAL2 --> CD2{"¿Pulsación corta?"}
+        CD2 -- No --> CAL2
+        CD2 -- "Sí" --> CAL3[/"K = cal_pulsos / cal_volumen<br/>guardar_k_eeprom(K)"/]
+        CAL3 --> CAL4["CAL_DONE<br/>'K:NNNN OK  CALIB:1'"]
+        CAL4 --> CD3{"¿2s transcurridos?"}
+        CD3 -- No --> CAL4
+        CD3 -- "Sí" --> DIAG
+    end
